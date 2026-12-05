@@ -66,7 +66,7 @@ def daily_fbo_check(test: bool = False):
 def run_mx_monthly(test: bool = False):
     """Runs month-end operations checks for aircraft maintenance/lease and executes financial transfers."""
     # check if tomorrow is the first and therefore we are on the last day of the month
-    is_last_day_of_month = (datetime.date.today() + datetime.timedelta(days=1)) == 1
+    is_last_day_of_month = (datetime.date.today() + datetime.timedelta(days=1)).day == 1
     if not test and not is_last_day_of_month:
         print("Skipping monthly MX check, it is not the last day of the month.")
         return
@@ -191,7 +191,7 @@ def run_heartbeat():
     print(f'{datetime.datetime.now()} fse-bot still running {__version__}')
 
 # Task scheduling - Times in UTC for Docker
-schedule.every().hour.at(":00").do(run_heartbeat)
+# schedule.every().hour.at(":00").do(run_heartbeat)
 schedule.every().day.at("20:00").do(daily_fbo_check)
 schedule.every().day.at("20:00").do(run_mx_monthly)
 

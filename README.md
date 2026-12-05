@@ -82,34 +82,54 @@ services:
 
 ## Changelog
 
+### [3.0.2] - 2026-12-05
+
+#### Added
+- Automatic startup retry logic (up to 10 attempts, 60 seconds apart) so the bot gracefully waits if the container boots before network or DNS services are ready, while still flagging invalid API keys or login credentials immediately.
+- Discord alerts to the Maintenance channel if startup validation checks fail.
+
+#### Changed
+- Aligned the month-end run (at 20:00 UTC) to tally flight hours for the closing month so cash reserves are settled ahead of FSEconomy's 23:00 UTC monthly fee cycle.
+- Removed hourly heartbeat messages from the terminal logs for cleaner console output, keeping only the initial startup confirmation.
+
+#### Fixed
+- Resolved an issue that prevented automated monthly aircraft lease calculations and cash transfers from triggering on the final day of the UTC month (Closes #19).
+- Prevented API keys from being printed in console logs during network connection errors.
+
 ### [3.0.1] - 2026-11-10
 
 #### Fixed
-- Adjusted monthly MX schedule check to run on the last day of the month in UTC, resolving time zone offset drift for local morning execution (Closes #16).
+- Adjusted the monthly maintenance schedule check to run on the final day of the month in UTC, resolving time zone offset drift during local morning execution (Closes #16).
 
 ### [3.0.0] - 2026-10-02
 
 #### Added
-- Pre-flight API key validation using FSE XML endpoints to check User Key and Group Keys before running schedules.
-- Aggregated error reporting on startup to log all invalid keys simultaneously.
+- Pre-flight credential validation on startup to verify the User Key and Group Keys against FSEconomy before starting scheduled tasks.
+- Aggregated startup error reporting to flag all invalid API keys at once.
 - Automated monthly FBO operations reporting and fund transfers.
 - Detailed descriptions and breakdown metrics in monthly aircraft reports.
 
 #### Changed
-- Refactored codebase into dedicated modules (`fse_api.py`, `analytics.py`, `config.py`).
-- Updated API query handlers to check for XML `<Error>` tags prior to CSV parsing to prevent crashes on bad responses.
-- Streamlined `requirements.txt` for production Docker deployments.
+- Reorganized the internal application structure into dedicated modules for easier maintenance and reliability.
+- Added pre-processing checks to catch FSEconomy API error messages before parsing flight and FBO data.
+- Streamlined dependencies for lighter, faster Docker container builds.
 
 #### Fixed
-- Process crashes caused by unhandled FSE API error responses returning malformed DataFrames.
-- Container loop failures resulting from temporary DNS or network connection drops.
+- Resolved application crashes caused by unexpected or malformed error responses from the FSEconomy server.
+- Prevented background schedule loop failures during temporary DNS or network connection drops.
 
 ### [2.0.0] - 2024-08-14
-- Combined FBO monitoring and monthly maintenance tracking scripts into a single application.
-- Restructured application for Docker container deployment.
+
+#### Changed
+- Combined FBO monitoring and monthly maintenance tracking into a single unified application.
+- Restructured the application for containerized Docker deployment.
 
 ### [1.1.0]
+
+#### Changed
 - Switched notification delivery to direct Discord webhooks.
 
 ### [1.0.0]
+
+#### Added
 - Initial release.

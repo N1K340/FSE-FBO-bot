@@ -3,12 +3,14 @@ import os
 import re
 import sys
 import requests
+import time
 import pandas as pd
 import xml.etree.ElementTree as ET
 
 from pathlib import Path
 from typing import Optional
 from fse_pipeline.config import settings
+from fse_pipeline import reporters, notifications
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "tests" / "test_data"
 TEST_FLIGHT_LOGS_PATH = TEST_DATA_DIR / "Flight Logs by Reg.csv"
@@ -205,11 +207,14 @@ def send_fse_bank_transfer(
 
 # API and Login Validation checks
 class FSEAPIError(Exception):
-    """Raised when FSE API credentials or queries are invalid."""
+    """Raised when FSE API credentials or queries are invalid (non-retryable)."""
+    pass
+
+class FSENetworkError(Exception):
+    """Raised on transient DNS, timeout, or connection failures (retryable)."""
     pass
 
 def _check_single_key_pair(user_key: str, group_key: str, label: str) -> None:
-    """Helper to query FSE XML endpoint and raise FSE's exact error message on failure."""
     if not group_key:
         raise FSEAPIError(f"Configuration Error: {label} is missing from environment variables.")
 
@@ -225,54 +230,70 @@ def _check_single_key_pair(user_key: str, group_key: str, label: str) -> None:
     try:
         response = requests.get(url, timeout=10)
         response.raise_for_status()
-
         root = ET.fromstring(response.text.strip())
 
-        # If FSE returns an <Error> node, extract and raise its exact text
         if root.tag == "Error":
             fse_message = root.text.strip() if root.text else "Unknown FSE error"
-            raise FSEAPIError(f"Validation failed {label} : {fse_message}")
+            raise FSEAPIError(f"Validation failed {label}: {fse_message}")
 
     except ET.ParseError:
         raise FSEAPIError(f"Received malformed XML response while testing {label}.")
     except requests.RequestException as e:
-        raise FSEAPIError(f"Network error while validating {label}: {e}")
+        # Sanitize URL query params out of the error message so API keys aren't logged in plain text
+        raise FSENetworkError(f"Network/DNS error while validating {label}: {type(e).__name__}")
+
 
 def validate_all_credentials(user_key: str, group_key_1: str, group_key_2: str, username: str, password: str) -> bool:
-    """Validates USER_KEY against both GROUP_KEY_1 and GROUP_KEY_2 on startup."""
     print("Validating FSE API keys against FSEconomy...")
 
-    errors = []
-
     if not user_key:
-        errors.append("Configuration Error: FSE_USER_KEY is missing from environment variables.")
+        raise FSEAPIError("Configuration Error: FSE_USER_KEY is missing from environment variables.")
 
-    # Run check for Group 1
-    err1 = _check_single_key_pair(user_key, group_key_1, "Group 1 Key")
-    if err1:
-        errors.append(err1)
-    
-    # Run check for Group 2
-    err2 = _check_single_key_pair(user_key, group_key_2, "Group 2 Key")
-    if err2:
-        errors.append(err2)
-
-    if errors:
-        error_summary = "\n  - ".join(errors)
-        raise FSEAPIError(f"Validation failed for the following key(s):\n  - {error_summary}")
+    _check_single_key_pair(user_key, group_key_1, "Group 1 Key")
+    _check_single_key_pair(user_key, group_key_2, "Group 2 Key")
 
     print("All API keys validated successfully!")
-    print('Attempting to create logged in session')
+    print("Attempting to create logged in session...")
 
     session = requests.Session()
-    login_fse_session(session, username, password)
-    logout_fse_session(session)
+    try:
+        if not login_fse_session(session, username, password):
+            raise FSEAPIError("Web session login failed: check FSE_USERNAME and FSEPASSWORD.")
+    finally:
+        logout_fse_session(session)
 
     return True
 
-def test_all_credentials():
-    try:
-        validate_all_credentials(settings.fse_user_key, settings.fsegroup1, settings.fsegroup2, settings.fse_username, settings.fsepassword)
-    except FSEAPIError as err:
-        print(f"CRITICAL STARTUP FAILURE:\n{err}")
-        return
+
+def test_all_credentials(max_attempts: int = 10, retry_delay: int = 60) -> None:
+    for attempt in range(1, max_attempts + 1):
+        try:
+            validate_all_credentials(
+                settings.fse_user_key,
+                settings.fsegroup1,
+                settings.fsegroup2,
+                settings.fse_username,
+                settings.fsepassword,
+            )
+            if attempt > 1:
+                print(f"✅ Startup validation succeeded on attempt {attempt}/{max_attempts}.")
+            return
+
+        except FSEAPIError as err:
+            # Permanent config/credential error: alert immediately, don't retry
+            msg = f"CRITICAL STARTUP FAILURE (Config/Auth):\n{err}"
+            print(msg)
+            embed = reporters.build_system_alert_embed("FSE-Bot Startup Credential Error", str(err))
+            notifications.send_alert_embed(embed)
+            return
+
+        except FSENetworkError as err:
+            print(f"⚠️ Startup network check failed (attempt {attempt}/{max_attempts}): {err}")
+            if attempt < max_attempts:
+                print(f"Waiting {retry_delay}s before retrying...")
+                time.sleep(retry_delay)
+            else:
+                msg = f"Startup validation failed after {max_attempts} attempts due to network/DNS errors. Continuing to scheduler..."
+                print(f"❌ {msg}")
+                embed = reporters.build_system_alert_embed("FSE-Bot Startup Network Failure", f"{msg}\nLast error: {err}")
+                notifications.send_alert_embed(embed)
