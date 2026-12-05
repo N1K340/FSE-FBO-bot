@@ -93,3 +93,14 @@ def build_monthly_mx_embed(
     embed.add_field(name="Step 3: Account Balance & Transfer Status", value=transfer_text, inline=False)
 
     return embed
+
+
+def build_system_alert_embed(title: str, error_message: str, test: bool = False) -> Embed:
+    """Builds a red Discord alert embed for critical bot or startup errors."""
+    title_prefix = "🧪 [TEST MODE] " if test else ""
+    embed = Embed(
+        title=f"{title_prefix}🚨 {title}",
+        description=f"```{error_message[:3900]}```",
+        color=0xE74C3C  # Red
+    )
+    return embed

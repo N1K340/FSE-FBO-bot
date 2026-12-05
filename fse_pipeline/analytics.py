@@ -49,9 +49,15 @@ def get_avgas_warnings(df: pd.DataFrame) -> pd.DataFrame:
     return df[(df["Fuel100LL"] < df["CustomAvgasThreshold"]) & (df["Price100LLGal"] > 0)]
 
 # Aircraft Analytics
+# fse_pipeline/analytics.py
 def calc_target_date() -> tuple[str, str]:
-    """Returns the target month ('01'-'12') and year ('YYYY') for the previous month."""
-    today = datetime.date.today()
+    """Returns the current UTC month ('01'-'12') and year ('YYYY') for month-end settlement."""
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    return today.strftime("%m"), today.strftime("%Y")
+
+def calc_last_month() -> tuple[str, str]:
+    """Legacy helper: returns the previous month ('01'-'12') and year ('YYYY')."""
+    today = datetime.datetime.now(datetime.timezone.utc).date()
     first_of_month = today.replace(day=1)
     last_month = first_of_month - datetime.timedelta(days=1)
     return last_month.strftime("%m"), last_month.strftime("%Y")
