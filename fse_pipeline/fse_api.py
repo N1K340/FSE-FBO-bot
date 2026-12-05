@@ -1,5 +1,4 @@
 # fse_pipeline/fse_api.py
-import os
 import re
 import sys
 import requests
@@ -14,7 +13,6 @@ from fse_pipeline import reporters, notifications
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "tests" / "test_data"
 TEST_FLIGHT_LOGS_PATH = TEST_DATA_DIR / "Flight Logs by Reg.csv"
-TEST_FLIGHT_LOGS_PATH = TEST_DATA_DIR / "Flight Logs by Reg.csv"
 TEST_AIRCRAFT_PATH = TEST_DATA_DIR / "Aircraft By Key.csv"
 TEST_STATS_PATH = TEST_DATA_DIR / "Statistics By Key.csv"
 
@@ -22,9 +20,11 @@ BASE_URL = "https://server.fseconomy.net/userctl"
 
 # FBO Data Feeds
 
+
 def create_test_data_frame():
     script_dir = Path(__file__).resolve().parent.parent
     return pd.read_csv(script_dir / "tests" / "test_data" / "FBOs By Key.csv")
+
 
 def create_data_frame():
     url = f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}&format=csv&query=fbos&search=key&readaccesskey={settings.fsegroup1}"
@@ -34,15 +34,23 @@ def create_data_frame():
         print(f"Error getting datafeed: {e}")
         sys.exit(1)
 
+
 # Aircraft & Statistics Data Feeds
 
-def fetch_aircraft_flight_logs(ac_reg: str, month: str, year: str, test: bool = False) -> pd.DataFrame:
+
+def fetch_aircraft_flight_logs(
+    ac_reg: str, month: str, year: str, test: bool = False
+) -> pd.DataFrame:
     """Fetches flight log data for a specific aircraft registration."""
     if test:
         try:
             df = pd.read_csv(TEST_FLIGHT_LOGS_PATH)
             if not df.empty:
-                filtered_df = df[(df["Type"] == "flight") & (df["Registration"] == ac_reg)] if "Registration" in df.columns else df[df["Type"] == "flight"]
+                filtered_df = (
+                    df[(df["Type"] == "flight") & (df["Registration"] == ac_reg)]
+                    if "Registration" in df.columns
+                    else df[df["Type"] == "flight"]
+                )
                 return filtered_df
             return pd.DataFrame()
         except Exception as e:
@@ -63,6 +71,7 @@ def fetch_aircraft_flight_logs(ac_reg: str, month: str, year: str, test: bool = 
         print(f"Error fetching logs for {ac_reg}: {e}")
         return pd.DataFrame()
 
+
 def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
     """Fetches aircraft list by key to evaluate fixed monthly costs."""
     if test:
@@ -82,7 +91,8 @@ def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
         print(f"Error fetching aircraft by key: {e}")
         return pd.DataFrame()
 
-def fetch_statistics_by_key(test: bool = False, target_acc: str = '') -> pd.DataFrame:
+
+def fetch_statistics_by_key(test: bool = False, target_acc: str = "") -> pd.DataFrame:
     """Fetches group statistics by key to inspect balances."""
     if test:
         try:
@@ -101,17 +111,25 @@ def fetch_statistics_by_key(test: bool = False, target_acc: str = '') -> pd.Data
         print(f"Error fetching statistics by key: {e}")
         return pd.DataFrame()
 
+
 # Web Session & Financial Transfer Functions
 
-def login_fse_session(session: requests.Session, username: Optional[str] = None, password: Optional[str] = None) -> bool:
+
+def login_fse_session(
+    session: requests.Session,
+    username: Optional[str] = None,
+    password: Optional[str] = None,
+) -> bool:
     """Authenticates the web session against FSE userctl."""
     user = username or settings.fse_username
     pwd = password or settings.fsepassword
 
-    session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Referer": "https://server.fseconomy.net/index.jsp",
-    })
+    session.headers.update(
+        {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://server.fseconomy.net/index.jsp",
+        }
+    )
 
     login_payload = {
         "user": user,
@@ -134,7 +152,7 @@ def login_fse_session(session: requests.Session, username: Optional[str] = None,
             clean_msg = error_match.group(1).strip()
             print(f"❌ Transfer failed [FSE Error]: {clean_msg}")
             return False
-        
+
         if "Log out" not in response.text:
             print("❌ Login failed: Invalid credentials or session rejected.")
             return False
@@ -143,6 +161,7 @@ def login_fse_session(session: requests.Session, username: Optional[str] = None,
     except Exception as e:
         print(f"❌ Session login request failed: {e}")
         return False
+
 
 def logout_fse_session(session: requests.Session) -> None:
     """Safely logs out and terminates the FSE web session."""
@@ -153,6 +172,7 @@ def logout_fse_session(session: requests.Session) -> None:
         print(f"⚠️ Warning during logout: {e}")
     finally:
         session.close()
+
 
 def send_fse_bank_transfer(
     session: requests.Session,
@@ -177,7 +197,9 @@ def send_fse_bank_transfer(
         "amount": transfer_amount_str,
     }
 
-    mode_label = f"[TEST MODE ${transfer_amount_str}]" if test else f"[${transfer_amount_str}]"
+    mode_label = (
+        f"[TEST MODE ${transfer_amount_str}]" if test else f"[${transfer_amount_str}]"
+    )
     print(f"💸 Executing transfer {mode_label} to '{target_name}' (ID: {target_id})...")
 
     try:
@@ -205,18 +227,25 @@ def send_fse_bank_transfer(
         print(f"❌ Error sending bank transfer request: {e}")
         return False
 
+
 # API and Login Validation checks
 class FSEAPIError(Exception):
     """Raised when FSE API credentials or queries are invalid (non-retryable)."""
+
     pass
+
 
 class FSENetworkError(Exception):
     """Raised on transient DNS, timeout, or connection failures (retryable)."""
+
     pass
+
 
 def _check_single_key_pair(user_key: str, group_key: str, label: str) -> None:
     if not group_key:
-        raise FSEAPIError(f"Configuration Error: {label} is missing from environment variables.")
+        raise FSEAPIError(
+            f"Configuration Error: {label} is missing from environment variables."
+        )
 
     url = (
         f"https://server.fseconomy.net/data"
@@ -240,14 +269,20 @@ def _check_single_key_pair(user_key: str, group_key: str, label: str) -> None:
         raise FSEAPIError(f"Received malformed XML response while testing {label}.")
     except requests.RequestException as e:
         # Sanitize URL query params out of the error message so API keys aren't logged in plain text
-        raise FSENetworkError(f"Network/DNS error while validating {label}: {type(e).__name__}")
+        raise FSENetworkError(
+            f"Network/DNS error while validating {label}: {type(e).__name__}"
+        )
 
 
-def validate_all_credentials(user_key: str, group_key_1: str, group_key_2: str, username: str, password: str) -> bool:
+def validate_all_credentials(
+    user_key: str, group_key_1: str, group_key_2: str, username: str, password: str
+) -> bool:
     print("Validating FSE API keys against FSEconomy...")
 
     if not user_key:
-        raise FSEAPIError("Configuration Error: FSE_USER_KEY is missing from environment variables.")
+        raise FSEAPIError(
+            "Configuration Error: FSE_USER_KEY is missing from environment variables."
+        )
 
     _check_single_key_pair(user_key, group_key_1, "Group 1 Key")
     _check_single_key_pair(user_key, group_key_2, "Group 2 Key")
@@ -258,7 +293,9 @@ def validate_all_credentials(user_key: str, group_key_1: str, group_key_2: str, 
     session = requests.Session()
     try:
         if not login_fse_session(session, username, password):
-            raise FSEAPIError("Web session login failed: check FSE_USERNAME and FSEPASSWORD.")
+            raise FSEAPIError(
+                "Web session login failed: check FSE_USERNAME and FSEPASSWORD."
+            )
     finally:
         logout_fse_session(session)
 
@@ -276,24 +313,32 @@ def test_all_credentials(max_attempts: int = 10, retry_delay: int = 60) -> None:
                 settings.fsepassword,
             )
             if attempt > 1:
-                print(f"✅ Startup validation succeeded on attempt {attempt}/{max_attempts}.")
+                print(
+                    f"✅ Startup validation succeeded on attempt {attempt}/{max_attempts}."
+                )
             return
 
         except FSEAPIError as err:
             # Permanent config/credential error: alert immediately, don't retry
             msg = f"CRITICAL STARTUP FAILURE (Config/Auth):\n{err}"
             print(msg)
-            embed = reporters.build_system_alert_embed("FSE-Bot Startup Credential Error", str(err))
+            embed = reporters.build_system_alert_embed(
+                "FSE-Bot Startup Credential Error", str(err)
+            )
             notifications.send_alert_embed(embed)
             return
 
         except FSENetworkError as err:
-            print(f"⚠️ Startup network check failed (attempt {attempt}/{max_attempts}): {err}")
+            print(
+                f"⚠️ Startup network check failed (attempt {attempt}/{max_attempts}): {err}"
+            )
             if attempt < max_attempts:
                 print(f"Waiting {retry_delay}s before retrying...")
                 time.sleep(retry_delay)
             else:
                 msg = f"Startup validation failed after {max_attempts} attempts due to network/DNS errors. Continuing to scheduler..."
                 print(f"❌ {msg}")
-                embed = reporters.build_system_alert_embed("FSE-Bot Startup Network Failure", f"{msg}\nLast error: {err}")
+                embed = reporters.build_system_alert_embed(
+                    "FSE-Bot Startup Network Failure", f"{msg}\nLast error: {err}"
+                )
                 notifications.send_alert_embed(embed)

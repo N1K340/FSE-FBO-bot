@@ -15,13 +15,19 @@ Python bot designed to monitor FSEconomy FBO holdings, fuel inventory, automated
 
 ```text
 .
-├── main.py                   # Entry point and schedule runner
+├── main.py                   # Entry point, task scheduler, and month-end transfer orchestration
 ├── fse_pipeline/
-│   ├── fse_api.py            # FSE Economy API queries and XML response parsing
-│   ├── analytics.py          # FBO supply and aircraft maintenance calculations
-│   └── config.py             # Configuration settings and environment variables
-├── requirements.txt          # Dependencies
-└── compose.yaml              # Docker Compose configuration
+│   ├── __init__.py           # Package version metadata
+│   ├── analytics.py          # FBO threshold evaluations, flight hour calculations, and fee logic
+│   ├── config.py             # Pydantic settings and environment variable validation
+│   ├── fse_api.py            # FSEconomy datafeed queries, startup validation, and web bank transfers
+│   ├── notifications.py      # Discord webhook delivery helpers
+│   └── reporters.py          # Discord embed builders for FBO, maintenance, and system alert reports
+├── tests/
+│   └── test_data/            # Sample CSV datafeeds used when TEST_MODE=True
+├── Dockerfile                # Container image build instructions
+├── compose.yaml              # Docker Compose service configuration
+└── requirements.txt          # Python runtime dependencies
 ```
 
 ## Setup and Deployment
@@ -48,8 +54,8 @@ FSEGROUP1=""  # Primary FBO Group Access Key
 FSEGROUP2=""  # Secondary/Aircraft Group Access Key
 
 # Discord Webhooks
-FBOHOOK="[https://discord.com/api/webhooks/YOUR/FBO/HOOK](https://discord.com/api/webhooks/YOUR/FBO/HOOK)"
-MXHOOK="[https://discord.com/api/webhooks/YOUR/MX/HOOK](https://discord.com/api/webhooks/YOUR/MX/HOOK)"
+FBOHOOK="https://discord.com/api/webhooks/YOUR/FBO/HOOK"  # Daily FBO supply & fuel alerts
+MXHOOK="https://discord.com/api/webhooks/YOUR/MX/HOOK"    # Monthly MX reports & system alerts
 
 # Transfer Accounts (Numerical FSE Account IDs)
 PERSONAL_ACC_ID=""       # Numerical Personal Account ID
