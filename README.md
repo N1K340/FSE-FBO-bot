@@ -1,12 +1,14 @@
 # FSE-FBO-bot
 
-Python bot designed to monitor FSEconomy FBO holdings, fuel inventory, automated monthly operations, and aircraft maintenance costs.
+Python bot designed to monitor FSEconomy FBO holdings, fuel inventory, automated fuel and supplies purchasing, monthly operations, and aircraft maintenance costs.
 
 ## Features
 
-- **Startup API Validation**: Validates User Key and Group Keys against FSE Economy XML endpoints before entering execution loop. Aggregates and logs any failed keys on startup.
-- **FBO Supply Monitoring**: Warns when FBO supply inventory falls below specified day threshold.
+- **Startup Verification**: Checks that your FSEconomy API keys and login credentials work before starting scheduled tasks, and flags any invalid keys right away.
+- **FBO Supply Monitoring**: Warns when FBO supply levels drop below the configured day threshold.
 - **Fuel Inventory Checks**: Monitors JetA and Avgas levels against minimum thresholds for FBOs actively selling fuel (fuel price > $1).
+- **Automated Bulk Fuel Ordering**: Optional daily bulk fuel ordering that checks for pending deliveries or 24-hour cooldowns and confirms enough funds are available in your FBO account before placing an order.
+- **Automated Monthly FBO Supplies**: Runs on the 1st of each month (UTC) to work out how many supplies each FBO needs for the month plus a safety buffer, tops up your FBO account to keep an operational cash reserve, and orders the required supplies automatically when enabled.
 - **Monthly Operations & Transfers**: Generates monthly FBO reports and automates configured fund transfers.
 - **Aircraft Maintenance Tracking**: Tracks monthly aircraft flight hours and calculates amortized maintenance costs based on hourly rates.
 - **Discord Webhooks**: Sends separate notifications for FBO operations and aircraft maintenance checks directly to Discord channels.
@@ -15,13 +17,13 @@ Python bot designed to monitor FSEconomy FBO holdings, fuel inventory, automated
 
 ```text
 .
-├── main.py                   # Entry point and schedule runner
-├── fse_pipeline/
-│   ├── fse_api.py            # FSE Economy API queries and XML response parsing
-│   ├── analytics.py          # FBO supply and aircraft maintenance calculations
-│   └── config.py             # Configuration settings and environment variables
-├── requirements.txt          # Dependencies
-└── compose.yaml              # Docker Compose configuration
+├── main.py                   # Main entry point and task scheduler
+├── fse_pipeline/             # Core application modules (API, calculations, settings, and Discord alerts)
+├── tests/
+│   └── test_data/            # Sample CSV datafeeds used when test mode is enabled
+├── Dockerfile                # Container image build instructions
+├── compose.yaml              # Docker Compose service configuration
+└── requirements.txt          # Python runtime dependencies
 ```
 
 ## Setup and Deployment
@@ -37,8 +39,14 @@ Set the following variables in your `.env` file or container environment:
 # FSE-FBO-Bot Environment Configuration
 # ==========================================
 
-# Execution Mode
+# Execution Mode & Automation Toggles
 TEST_MODE=False
+AUTO_BUY_FUEL=False
+AUTO_BUY_SUPPLIES=False
+
+# Bulk Fuel Order Defaults (kg, must be 5,000 kg increments up to 50,000)
+DEFAULT_AVGAS_ORDER_KG=5000
+DEFAULT_JET_ORDER_KG=10000
 
 # FSE Credentials & API Keys
 FSE_USERNAME=""
@@ -48,18 +56,21 @@ FSEGROUP1=""  # Primary FBO Group Access Key
 FSEGROUP2=""  # Secondary/Aircraft Group Access Key
 
 # Discord Webhooks
-FBOHOOK="[https://discord.com/api/webhooks/YOUR/FBO/HOOK](https://discord.com/api/webhooks/YOUR/FBO/HOOK)"
-MXHOOK="[https://discord.com/api/webhooks/YOUR/MX/HOOK](https://discord.com/api/webhooks/YOUR/MX/HOOK)"
+FBOHOOK="[https://discord.com/api/webhooks/YOUR/FBO/HOOK](https://discord.com/api/webhooks/YOUR/FBO/HOOK)"  # Daily FBO alerts, fuel/supply orders & monthly supply reports
+MXHOOK="[https://discord.com/api/webhooks/YOUR/MX/HOOK](https://discord.com/api/webhooks/YOUR/MX/HOOK)"    # Monthly MX reports & system alerts
 
 # Transfer Accounts (Numerical FSE Account IDs)
 PERSONAL_ACC_ID=""       # Numerical Personal Account ID
+FBO_ACC_ID=""            # Numerical FBO Holding Group ID
+FBO_ACC_NAME=""          # Display name for FBO Holding Group
 AIRCRAFT_ACC_ID=""       # Numerical Aircraft Group ID
 AIRCRAFT_ACC_NAME=""     # Display name for Aircraft Group
 MAINT_ACC_ID=""          # Numerical Maintenance Group ID
 MAINT_ACC_NAME=""        # Display name for Maintenance Group
 
 # Financial Settings
-MONTHLY_BUFFER=10000.00  # Must be in xxx.xx format with two decimals
+MONTHLY_BUFFER=10000.00           # Must be in xxx.xx format with two decimals
+SUPPLIES_MONTHLY_RESERVE=50000.00 # Minimum cash reserve left in FBO account after supply orders
 
 # Overrides & Aircraft Configuration (Python Dictionary Syntax formatted as String)
 AIRCRAFT="{'A62-001':700, 'VH-NUO':1000, 'VH-FCZ':115}"
@@ -81,6 +92,16 @@ services:
 ```
 
 ## Changelog
+
+### [3.0.3] - 2026-12-20
+
+#### Added
+- Optional automated daily bulk fuel ordering that respects pending deliveries and 24-hour cooldowns, uses configurable default order sizes, and checks available account funds before placing an order.
+- Automated monthly FBO supplies pipeline running on the 1st of each month (UTC) to calculate each FBO's supply needs for the month plus a safety buffer, top up the FBO account to maintain a minimum cash reserve, and place orders automatically when enabled (#25).
+- Dedicated Discord reporting for automated fuel orders and monthly FBO supply summaries.
+
+#### Removed
+- Cleaned up legacy pre-v3.0 files, unused project metadata, and leftover code no longer needed by the bot (#20).
 
 ### [3.0.2] - 2026-12-05
 

@@ -1,34 +1,5 @@
 #!/usr/bin/env python3.9
 
-"""
-Python script to monitor FSE FBO operations
-
-- Check FBO has more than X days of supplies on hand
-- Check FBO which sells JetA has minimum amount on hand (Fuel price > $1)
-- Check FBO which sells Avgas has minimum amount on hand (Fuel price > $1)
-- Output results to JSON for a discord bot to disseminate
-- Output results to '../logs/fsefbo.log'
-
-v1.1
-- Output results as a discord embeded webhook
-- Refactored code
-
-v2.0
-- Refactored to use schedule library to run as a docker app
-- merged multiple functions to create standalone FSE app
-- functions split out to modules
-
-v2.1
-- Removed hard coded aircraft dictionary in favour of environment variable for easier changes
-
-v3.0
-- Complete refactor of code
-- split functions into package
-- added funds transfer capabilities
-
-Configuration required in file 'config.py'
-"""
-
 import schedule
 import datetime
 import time
@@ -39,29 +10,89 @@ from fse_pipeline import fse_api, analytics, reporters, notifications, __version
 
 # FBO Daily Check
 
+
 def daily_fbo_check(test: bool = False):
-    start_total = time.time()
     print("Running FBO Monitoring Check...")
 
-    # 1. Measure API / Data Fetching
     try:
         df = fse_api.create_test_data_frame() if test else fse_api.create_data_frame()
     except Exception as e:
         print(f"Error getting datafeed: {e}")
         return
 
-    # 2. Measure Analytics processing
+    # 1. Analytics processing
     low_supplies = analytics.get_supply_warnings(df)
     low_jeta = analytics.get_jeta_warnings(df)
     low_avgas = analytics.get_avgas_warnings(df)
 
-    # 3. Measure Report Building
-    report_embed = reporters.build_combined_fbo_embed(low_supplies, low_jeta, low_avgas, test=test)
+    # 2. Optional auto-buy execution
+    fuel_actions = []
+    if settings.AUTO_BUY_FUEL and (not low_jeta.empty or not low_avgas.empty):
+        # Always pull live balance for FSEGROUP1 (read-only) so TEST_MODE verifies the real account
+        stats_df = fse_api.fetch_statistics_by_key(
+            test=False, target_acc=settings.fsegroup1
+        )
+        available_cash = analytics.get_account_balance(stats_df)
+        print(f"💰 FSEGROUP1 available balance: ${available_cash:,.2f}")
 
-    # 4. Measure Discord Webhook Network Call
+        orders_to_place = {}
+
+        for _, row in low_jeta.iterrows():
+            fbo_id = int(row["FboId"])
+            entry = orders_to_place.setdefault(
+                fbo_id, {"icao": row["Icao"], "100ll": 0, "jeta": 0}
+            )
+            entry["jeta"] = settings.DEFAULT_JET_ORDER_KG
+
+        for _, row in low_avgas.iterrows():
+            fbo_id = int(row["FboId"])
+            entry = orders_to_place.setdefault(
+                fbo_id, {"icao": row["Icao"], "100ll": 0, "jeta": 0}
+            )
+            entry["100ll"] = settings.DEFAULT_AVGAS_ORDER_KG
+
+        session = requests.Session()
+        try:
+            if fse_api.login_fse_session(session):
+                for fbo_id, order in orders_to_place.items():
+                    result = fse_api.order_fse_bulk_fuel(
+                        session=session,
+                        fbo_id=fbo_id,
+                        icao=order["icao"],
+                        amount_100ll=order["100ll"],
+                        amount_jeta=order["jeta"],
+                        available_cash=available_cash,
+                        dry_run=test,
+                    )
+                    fuel_actions.append(result)
+
+                    # Deduct cost of any confirmed order from our running balance
+                    if result.get("cost"):
+                        available_cash -= result["cost"]
+            else:
+                fuel_actions.append(
+                    {
+                        "icao": "ALL",
+                        "status": "failed",
+                        "message": "Failed to authenticate FSE session for bulk fuel ordering",
+                    }
+                )
+        finally:
+            fse_api.logout_fse_session(session)
+
+    # 3. Report Building & Discord Delivery
+    report_embed = reporters.build_combined_fbo_embed(
+        low_supplies,
+        low_jeta,
+        low_avgas,
+        test=test,
+        fuel_actions=fuel_actions or None,
+    )
     notifications.send_fbo_embed(report_embed)
 
+
 # Monthly Maint Calcs
+
 
 def run_mx_monthly(test: bool = False):
     """Runs month-end operations checks for aircraft maintenance/lease and executes financial transfers."""
@@ -82,12 +113,9 @@ def run_mx_monthly(test: bool = False):
         df = fse_api.fetch_aircraft_flight_logs(ac_reg, month, year, test=test)
         hrs, cost = analytics.calculate_aircraft_lease_cost(df, rate)
         total_lease_cost += cost
-        aircraft_summary.append({
-            "rego": ac_reg,
-            "hours": hrs,
-            "rate": rate,
-            "cost": cost
-        })
+        aircraft_summary.append(
+            {"rego": ac_reg, "hours": hrs, "rate": rate, "cost": cost}
+        )
 
     # Step 2: Determine total monthly obligations (Monthly Fees + Step 1 Leases + Buffer)
     ac_key_df = fse_api.fetch_aircraft_by_key(test=test)
@@ -107,13 +135,23 @@ def run_mx_monthly(test: bool = False):
         # 3a. Check if Aircraft Holding Account needs funds from User Account
         if aircraft_account_balance < total_obligations:
             shortfall = total_obligations - aircraft_account_balance
-            print(f"Insufficient funds in Aircraft Holding Account. Shortfall: ${shortfall:,.2f}. Attempting transfer from User Account...")
+            print(
+                f"Insufficient funds in Aircraft Holding Account. Shortfall: ${shortfall:,.2f}. Attempting transfer from User Account..."
+            )
 
             if not fse_api.login_fse_session(session):
                 transfer_status = "Failed"
                 transfer_notes = "Failed to authenticate web session for User Account -> Aircraft Holding Account transfer."
                 embed = reporters.build_monthly_mx_embed(
-                    aircraft_summary, month, year, monthly_ac_costs, buffer_cost, aircraft_account_balance, transfer_status, transfer_notes, test=test
+                    aircraft_summary,
+                    month,
+                    year,
+                    monthly_ac_costs,
+                    buffer_cost,
+                    aircraft_account_balance,
+                    transfer_status,
+                    transfer_notes,
+                    test=test,
                 )
                 notifications.send_mx_embed(embed)
                 return
@@ -125,14 +163,22 @@ def run_mx_monthly(test: bool = False):
                 target_name=settings.AIRCRAFT_ACC_NAME,
                 amount=shortfall,
                 comment=f"Monthly obligations top-up ({month}/{year})",
-                test=test
+                test=test,
             )
 
             if not transfer_a_to_b:
                 transfer_status = "Failed"
                 transfer_notes = f"Transfer of ${shortfall:,.2f} from User Account to Aircraft Holding Account failed."
                 embed = reporters.build_monthly_mx_embed(
-                    aircraft_summary, month, year, monthly_ac_costs, buffer_cost, aircraft_account_balance, transfer_status, transfer_notes, test=test
+                    aircraft_summary,
+                    month,
+                    year,
+                    monthly_ac_costs,
+                    buffer_cost,
+                    aircraft_account_balance,
+                    transfer_status,
+                    transfer_notes,
+                    test=test,
                 )
                 notifications.send_mx_embed(embed)
                 return
@@ -147,7 +193,15 @@ def run_mx_monthly(test: bool = False):
                     transfer_status = "Failed"
                     transfer_notes += "Failed to authenticate web session for Aircraft Holding Account -> Maintenance Fund lease transfer."
                     embed = reporters.build_monthly_mx_embed(
-                        aircraft_summary, month, year, monthly_ac_costs, buffer_cost, aircraft_account_balance, transfer_status, transfer_notes, test=test
+                        aircraft_summary,
+                        month,
+                        year,
+                        monthly_ac_costs,
+                        buffer_cost,
+                        aircraft_account_balance,
+                        transfer_status,
+                        transfer_notes,
+                        test=test,
                     )
                     notifications.send_mx_embed(embed)
                     return
@@ -159,18 +213,26 @@ def run_mx_monthly(test: bool = False):
                 target_name=settings.MAINT_ACC_NAME,
                 amount=total_lease_cost,
                 comment=f"Monthly aircraft lease payment ({month}/{year})",
-                test=test
+                test=test,
             )
 
             if not transfer_b_to_c:
                 transfer_status = "Failed"
                 transfer_notes += f"Transfer of ${total_lease_cost:,.2f} lease fees from Aircraft Holding Account to Maintenance Fund failed."
                 embed = reporters.build_monthly_mx_embed(
-                    aircraft_summary, month, year, monthly_ac_costs, buffer_cost, aircraft_account_balance, transfer_status, transfer_notes, test=test
+                    aircraft_summary,
+                    month,
+                    year,
+                    monthly_ac_costs,
+                    buffer_cost,
+                    aircraft_account_balance,
+                    transfer_status,
+                    transfer_notes,
+                    test=test,
                 )
                 notifications.send_mx_embed(embed)
                 return
-            
+
             aircraft_account_balance -= total_lease_cost if not test else 1.00
             transfer_notes += f"Transferred ${total_lease_cost:,.2f} lease fees from Aircraft Holding Account to Maintenance Fund."
 
@@ -178,7 +240,15 @@ def run_mx_monthly(test: bool = False):
         fse_api.logout_fse_session(session)
 
     embed = reporters.build_monthly_mx_embed(
-        aircraft_summary, month, year, monthly_ac_costs, buffer_cost, aircraft_account_balance, transfer_status, transfer_notes, test=test
+        aircraft_summary,
+        month,
+        year,
+        monthly_ac_costs,
+        buffer_cost,
+        aircraft_account_balance,
+        transfer_status,
+        transfer_notes,
+        test=test,
     )
 
     if test:
@@ -186,26 +256,171 @@ def run_mx_monthly(test: bool = False):
     print(f"Embed output:\nTitle: {embed.title}\nFields: {embed.fields}")
     notifications.send_mx_embed(embed)
 
+
+# Monthly FBO Supplies Order
+def run_fbo_supplies_monthly(test: bool = False):
+    """Runs on the 1st of the month to top up FBO funds and order monthly supplies."""
+    is_first_of_month = datetime.date.today().day == 1
+    if not test and not is_first_of_month:
+        print("Skipping monthly FBO supplies check, it is not the 1st of the month.")
+        return
+
+    print("Running Monthly FBO Supplies Pipeline...")
+
+    try:
+        df = fse_api.create_test_data_frame() if test else fse_api.create_data_frame()
+    except Exception as e:
+        print(f"Error getting FBO datafeed: {e}")
+        return
+
+    plan = analytics.calculate_monthly_supplies_orders(df)
+
+    if not plan["orders"]:
+        embed = reporters.build_monthly_supplies_embed(
+            plan=plan,
+            available_cash=0.0,
+            transfer_status="Not Required",
+            transfer_notes="All FBOs sufficiently stocked.",
+            supply_actions=[],
+            test=test,
+        )
+        notifications.send_fbo_embed(embed)
+        return
+
+    # Pull live FSEGROUP1 balance (read-only) so TEST_MODE checks the real account
+    stats_df = fse_api.fetch_statistics_by_key(
+        test=False, target_acc=settings.fsegroup1
+    )
+    available_cash = analytics.get_account_balance(stats_df)
+    print(f"💰 FSEGROUP1 available balance: ${available_cash:,.2f}")
+
+    transfer_status = "Not Required"
+    transfer_notes = ""
+    supply_actions = []
+
+    needs_transfer = available_cash < plan["total_required_funds"]
+    needs_session = needs_transfer or settings.AUTO_BUY_SUPPLIES
+
+    if not needs_session:
+        supply_actions.append(
+            {
+                "icao": "ALL",
+                "status": "skipped",
+                "message": "AUTO_BUY_SUPPLIES is false (report only)",
+                "cost": 0.0,
+            }
+        )
+        embed = reporters.build_monthly_supplies_embed(
+            plan,
+            available_cash,
+            transfer_status,
+            transfer_notes,
+            supply_actions,
+            test=test,
+        )
+        notifications.send_fbo_embed(embed)
+        return
+
+    session = requests.Session()
+    try:
+        if not fse_api.login_fse_session(session):
+            transfer_status = "Failed" if needs_transfer else "Not Required"
+            transfer_notes = "Failed to authenticate FSE session."
+            supply_actions.append(
+                {
+                    "icao": "ALL",
+                    "status": "failed",
+                    "message": "Failed to authenticate FSE session",
+                    "cost": 0.0,
+                }
+            )
+        else:
+            # Step 2: Automated transfer if below (orders + $50,000 reserve)
+            if needs_transfer:
+                shortfall = plan["total_required_funds"] - available_cash
+                if not (
+                    settings.PERSONAL_ACC_ID
+                    and settings.FBO_ACC_ID
+                    and settings.FBO_ACC_NAME
+                ):
+                    transfer_status = "Failed"
+                    transfer_notes = (
+                        "Missing PERSONAL_ACC_ID, FBO_ACC_ID, or FBO_ACC_NAME in .env."
+                    )
+                else:
+                    ok = fse_api.send_fse_bank_transfer(
+                        session=session,
+                        source_id=settings.PERSONAL_ACC_ID,
+                        target_id=settings.FBO_ACC_ID,
+                        target_name=settings.FBO_ACC_NAME,
+                        amount=shortfall,
+                        comment=f"Monthly FBO supplies top-up ({plan['month_label']})",
+                        test=test,
+                    )
+                    if ok:
+                        transfer_status = "Success"
+                        transfer_notes = (
+                            f"Transferred ${shortfall:,.2f} to {settings.FBO_ACC_NAME}."
+                        )
+                        available_cash += shortfall if not test else 1.00
+                    else:
+                        transfer_status = "Failed"
+                        transfer_notes = f"Transfer of ${shortfall:,.2f} to {settings.FBO_ACC_NAME} failed."
+
+            # Step 3: Place one-shot orders (only if AUTO_BUY_SUPPLIES is enabled and transfer didn't fail)
+            if settings.AUTO_BUY_SUPPLIES and transfer_status != "Failed":
+                for item in plan["orders"]:
+                    res = fse_api.buy_fse_supplies(
+                        session=session,
+                        icao=item["icao"],
+                        amount_kg=item["order_kg"],
+                        group_id=settings.FBO_ACC_ID,
+                        dry_run=test,
+                    )
+                    supply_actions.append(res)
+            elif not settings.AUTO_BUY_SUPPLIES:
+                supply_actions.append(
+                    {
+                        "icao": "ALL",
+                        "status": "skipped",
+                        "message": "AUTO_BUY_SUPPLIES is false (report only)",
+                        "cost": 0.0,
+                    }
+                )
+    finally:
+        fse_api.logout_fse_session(session)
+
+    embed = reporters.build_monthly_supplies_embed(
+        plan, available_cash, transfer_status, transfer_notes, supply_actions, test=test
+    )
+    if test:
+        print(
+            f"Test Mode Supplies Embed:\nTitle: {embed.title}\nFields: {embed.fields}"
+        )
+    notifications.send_fbo_embed(embed)
+
+
 def run_heartbeat():
     """Once an hour sends a message to terminal to confirm operating"""
-    print(f'{datetime.datetime.now()} fse-bot still running {__version__}')
+    print(f"{datetime.datetime.now()} fse-bot still running {__version__}")
+
 
 # Task scheduling - Times in UTC for Docker
-# schedule.every().hour.at(":00").do(run_heartbeat)
 schedule.every().day.at("20:00").do(daily_fbo_check)
 schedule.every().day.at("20:00").do(run_mx_monthly)
+schedule.every().day.at("20:00").do(run_fbo_supplies_monthly)
 
 if __name__ == "__main__":
     if not settings.TEST_MODE:
-        print(f'Starting FSE-Bot Schedule {__version__}')
+        print(f"Starting FSE-Bot Schedule {__version__}")
         fse_api.test_all_credentials()
         run_heartbeat()
         while True:
             schedule.run_pending()
             time.sleep(1)
     else:
-        print(f'Starting FSE-Bot Schedule {__version__}')
-        if settings.TEST_MODE:
-            print(f'TEST MODE ENABLED')
+        print(f"Starting FSE-Bot Schedule {__version__}")
+        print(f"TEST MODE ENABLED")
         daily_fbo_check(settings.TEST_MODE)
         run_mx_monthly(settings.TEST_MODE)
+        run_fbo_supplies_monthly(settings.TEST_MODE)
