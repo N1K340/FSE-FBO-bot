@@ -17,6 +17,8 @@ TEST_AIRCRAFT_PATH = TEST_DATA_DIR / "Aircraft By Key.csv"
 TEST_STATS_PATH = TEST_DATA_DIR / "Statistics By Key.csv"
 
 BASE_URL = "https://server.fseconomy.net/userctl"
+BULK_FUEL_PAGE_URL = "https://server.fseconomy.net/buybulkfuel.jsp"
+BULK_FUEL_CONFIRM_URL = "https://server.fseconomy.net/buybulkfuelconfirm.jsp"
 
 # FBO Data Feeds
 
@@ -33,6 +35,163 @@ def create_data_frame():
     except Exception as e:
         print(f"Error getting datafeed: {e}")
         sys.exit(1)
+
+
+# FBO Consumables Functions
+def check_bulk_fuel_status(session: requests.Session, fbo_id: int | str) -> dict:
+    """
+    Read-only GET check against buybulkfuel.jsp.
+    Returns dict with keys: status, can_order, eta.
+    """
+    try:
+        resp = session.get(BULK_FUEL_PAGE_URL, params={"id": str(fbo_id)}, timeout=10)
+        resp.raise_for_status()
+        html = resp.text
+    except Exception as e:
+        print(f"❌ Error checking bulk fuel status for FboId {fbo_id}: {e}")
+        return {"status": "error", "can_order": False, "eta": None}
+
+    if "Not logged in" in html or "Session expired" in html:
+        return {"status": "session_expired", "can_order": False, "eta": None}
+
+    if "You can only make bulk fuel requests" in html:
+        eta_match = re.search(
+            r"Delivery is scheduled for\s+(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}\s+GMT)",
+            html,
+        )
+        if eta_match:
+            return {
+                "status": "pending_delivery",
+                "can_order": False,
+                "eta": eta_match.group(1),
+            }
+        return {"status": "declined_cooldown", "can_order": False, "eta": None}
+
+    if "buybulkfuelconfirm.jsp" in html:
+        return {"status": "available", "can_order": True, "eta": None}
+
+    return {"status": "unknown", "can_order": False, "eta": None}
+
+
+def order_fse_bulk_fuel(
+    session: requests.Session,
+    fbo_id: int | str,
+    icao: str,
+    amount_100ll: int = 0,
+    amount_jeta: int = 0,
+    available_cash: Optional[float] = None,
+    dry_run: bool = False,
+) -> dict:
+    """
+    Checks status via buybulkfuel.jsp, fetches the quote form from
+    buybulkfuelconfirm.jsp, and posts confirmBulkFuel to userctl.
+    """
+    for label, qty in (("100LL", amount_100ll), ("JetA", amount_jeta)):
+        if qty < 0 or qty > 50000 or qty % 5000 != 0:
+            return {
+                "icao": icao,
+                "status": "failed",
+                "message": f"Invalid {label} qty ({qty} kg)",
+            }
+
+    if amount_100ll == 0 and amount_jeta == 0:
+        return {"icao": icao, "status": "skipped", "message": "No fuel requested"}
+
+    # 1. Read-only lockout check before touching the quote page
+    gate = check_bulk_fuel_status(session, fbo_id)
+    if not gate["can_order"]:
+        if gate["status"] == "pending_delivery":
+            msg = f"Pending delivery (ETA: {gate['eta']})"
+        elif gate["status"] == "declined_cooldown":
+            msg = "24h cooldown active"
+        else:
+            msg = f"Blocked ({gate['status']})"
+        print(f"⏭️ {icao}: {msg}")
+        return {"icao": icao, "status": "skipped", "message": msg}
+
+    # 2. In dry_run / test mode, stop right after confirming the page is open
+    if dry_run:
+        msg = (
+            f"[DRY RUN] Would order {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA"
+        )
+        print(f"🧪 {icao}: {msg}")
+        return {"icao": icao, "status": "dry_run", "message": msg}
+
+    # 3. Request server-generated quote & hidden confirmation inputs
+    try:
+        resp1 = session.post(
+            BULK_FUEL_CONFIRM_URL,
+            data={
+                "id": str(fbo_id),
+                "100LLAmount": str(amount_100ll),
+                "JetAAmount": str(amount_jeta),
+            },
+            timeout=10,
+        )
+        resp1.raise_for_status()
+        html = resp1.text
+    except Exception as e:
+        return {"icao": icao, "status": "failed", "message": f"Quote error: {e}"}
+
+    hidden_inputs = dict(
+        re.findall(
+            r'<input[^>]+type=["\']hidden["\'][^>]+name=["\']([^"\']+)["\'][^>]+value=["\']([^"\']*)["\']',
+            html,
+            re.IGNORECASE,
+        )
+    )
+    if hidden_inputs.get("event") != "confirmBulkFuel":
+        return {
+            "icao": icao,
+            "status": "failed",
+            "message": "Could not parse confirmBulkFuel form",
+        }
+
+    quoted_price = int(hidden_inputs.get("price", 0))
+    days_out = hidden_inputs.get("daysOut", "?")
+
+    # Balance guard before submitting confirmBulkFuel
+    if available_cash is not None and quoted_price > available_cash:
+        msg = (
+            f"Insufficient funds (need ${quoted_price:,}, "
+            f"have ${available_cash:,.2f})"
+        )
+        print(f"🛑 {icao}: {msg}")
+        return {"icao": icao, "status": "skipped", "message": msg}
+
+    # 4. Submit final order to userctl
+    try:
+        resp2 = session.post(BASE_URL, data=hidden_inputs, timeout=10)
+        res_text = resp2.text
+
+        if "Not logged in" in res_text or "Session expired" in res_text:
+            return {"icao": icao, "status": "failed", "message": "Session expired"}
+
+        error_match = re.search(
+            r'<div\s+class=["\']content error["\']>\s*"?([^<"\n]+)"?',
+            res_text,
+            re.IGNORECASE,
+        )
+        if error_match:
+            return {
+                "icao": icao,
+                "status": "failed",
+                "message": f"FSE Error: {error_match.group(1).strip()}",
+            }
+
+        msg = (
+            f"Ordered {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA "
+            f"(${quoted_price:,}, ~{days_out}d)"
+        )
+        print(f"✅ {icao}: {msg}")
+        return {
+            "icao": icao,
+            "status": "ordered",
+            "message": msg,
+            "cost": quoted_price,
+        }
+    except Exception as e:
+        return {"icao": icao, "status": "failed", "message": f"Confirm error: {e}"}
 
 
 # Aircraft & Statistics Data Feeds
