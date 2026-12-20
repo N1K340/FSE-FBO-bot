@@ -194,6 +194,95 @@ def order_fse_bulk_fuel(
         return {"icao": icao, "status": "failed", "message": f"Confirm error: {e}"}
 
 
+def buy_fse_supplies(
+    session: requests.Session,
+    icao: str,
+    amount_kg: int,
+    group_id: str,
+    dry_run: bool = False,
+) -> dict:
+    """Places a one-shot supplies order via userctl (event=buyGoods)."""
+    if amount_kg <= 0:
+        return {
+            "icao": icao,
+            "status": "skipped",
+            "message": "No supplies needed",
+            "cost": 0.0,
+        }
+
+    if not group_id:
+        return {
+            "icao": icao,
+            "status": "failed",
+            "message": "Missing FBO_ACC_ID configuration",
+            "cost": 0.0,
+        }
+
+    estimated_cost = round(amount_kg * settings.SUPPLIES_PRICE_PER_KG, 2)
+    if dry_run:
+        msg = f"[DRY RUN] Would buy {amount_kg:,} kg supplies (~${estimated_cost:,.2f})"
+        print(f"🧪 {icao}: {msg}")
+        return {
+            "icao": icao,
+            "status": "dry_run",
+            "message": msg,
+            "cost": estimated_cost,
+        }
+
+    payload = {
+        "amount": str(int(amount_kg)),
+        "event": "buyGoods",
+        "return": "airport.jsp",
+        "account": str(group_id),
+        "icao": icao.upper(),
+        "owner": "0",
+        "type": "2",
+        "returnpage": f"/airport.jsp?icao={icao.upper()}",
+    }
+
+    try:
+        resp = session.post(BASE_URL, data=payload, allow_redirects=True, timeout=10)
+        resp.raise_for_status()
+        res_text = resp.text
+
+        if "Not logged in" in res_text or "Session expired" in res_text:
+            return {
+                "icao": icao,
+                "status": "failed",
+                "message": "Session expired",
+                "cost": 0.0,
+            }
+
+        error_match = re.search(
+            r'<div\s+class=["\']content error["\']>\s*"?([^<"\n]+)"?',
+            res_text,
+            re.IGNORECASE,
+        )
+        if error_match:
+            return {
+                "icao": icao,
+                "status": "failed",
+                "message": f"FSE Error: {error_match.group(1).strip()}",
+                "cost": 0.0,
+            }
+
+        msg = f"Purchased {amount_kg:,} kg supplies (~${estimated_cost:,.2f})"
+        print(f"✅ {icao}: {msg}")
+        return {
+            "icao": icao,
+            "status": "ordered",
+            "message": msg,
+            "cost": estimated_cost,
+        }
+    except Exception as e:
+        return {
+            "icao": icao,
+            "status": "failed",
+            "message": f"Order error: {e}",
+            "cost": 0.0,
+        }
+
+
 # Aircraft & Statistics Data Feeds
 
 

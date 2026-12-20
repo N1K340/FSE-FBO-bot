@@ -67,6 +67,75 @@ def build_combined_fbo_embed(
     return embed
 
 
+def build_monthly_supplies_embed(
+    plan: dict,
+    available_cash: float,
+    transfer_status: str,
+    transfer_notes: str,
+    supply_actions: list[dict],
+    test: bool = False,
+) -> Embed:
+    """Builds a Discord embed detailing monthly FBO supplies calculations, funding, and orders."""
+    has_failure = transfer_status == "Failed" or any(
+        a["status"] == "failed" for a in supply_actions
+    )
+    color = 0xE74C3C if has_failure else 0x2ECC71
+    title_prefix = "🧪 [TEST MODE] " if test else ""
+
+    embed = Embed(
+        title=f"{title_prefix}📦 Monthly FBO Supplies Report ({plan['month_label']})",
+        color=color,
+    )
+
+    if not plan["orders"]:
+        embed.description = (
+            f"All FBOs already have sufficient supplies for "
+            f"{plan['days_in_month']} days + {plan['buffer_days']} buffer days."
+        )
+        return embed
+
+    req_lines = [
+        f"• **{item['icao']}**: have {item['current_kg']:,} kg / need {item['required_kg']:,} kg "
+        f"→ order **{item['order_kg']:,} kg** (${item['estimated_cost']:,.2f})"
+        for item in plan["orders"]
+    ]
+    embed.add_field(
+        name=f"Step 1: Supply Requirements ({plan['days_in_month']}d + {plan['buffer_days']}d buffer)",
+        value="\n".join(req_lines),
+        inline=False,
+    )
+
+    status_symbol = "✅" if transfer_status in ("Success", "Not Required") else "❌"
+    funding_text = (
+        f"• **Estimated Order Total**: ${plan['total_order_cost']:,.2f}\n"
+        f"• **Operational Reserve**: ${plan['reserve_amount']:,.2f}\n"
+        f"• **Total Required Funds**: **${plan['total_required_funds']:,.2f}**\n"
+        f"• **FBO Account Balance**: ${available_cash:,.2f}\n"
+        f"• **Transfer Status**: {status_symbol} {transfer_status}\n"
+    )
+    if transfer_notes:
+        funding_text += f"• **Details**: {transfer_notes}"
+
+    embed.add_field(
+        name="Step 2: Funding & Auto-Transfer",
+        value=funding_text,
+        inline=False,
+    )
+
+    icons = {"ordered": "✅", "skipped": "⏭️", "dry_run": "🧪", "failed": "❌"}
+    action_lines = [
+        f"{icons.get(a['status'], 'ℹ️')} **{a['icao']}**: {a['message']}"
+        for a in supply_actions
+    ]
+    embed.add_field(
+        name="Step 3: Supply Orders",
+        value="\n".join(action_lines) if action_lines else "No orders executed.",
+        inline=False,
+    )
+
+    return embed
+
+
 def build_monthly_mx_embed(
     aircraft_summary: list[dict],
     month: str,

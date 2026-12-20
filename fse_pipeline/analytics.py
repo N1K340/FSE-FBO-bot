@@ -1,5 +1,7 @@
 # fse_pipeline/analytics.py
 import datetime
+import calendar
+import math
 import pandas as pd
 from fse_pipeline.config import settings
 
@@ -9,6 +11,67 @@ from fse_pipeline.config import settings
 def get_supply_warnings(df: pd.DataFrame) -> pd.DataFrame:
     """Returns FBOs with supply days below threshold."""
     return df[df["SuppliedDays"] < settings.supplies_threshold]
+
+
+def calculate_monthly_supplies_orders(
+    df: pd.DataFrame,
+    buffer_days: int | None = None,
+    price_per_kg: float | None = None,
+    reserve_amount: float | None = None,
+) -> dict:
+    """Calculates days in current UTC month, per-FBO supply deficits, and total required funds."""
+    buffer = settings.supplies_threshold if buffer_days is None else buffer_days
+    unit_price = (
+        settings.SUPPLIES_PRICE_PER_KG if price_per_kg is None else price_per_kg
+    )
+    reserve = (
+        settings.supplies_monthly_reserve if reserve_amount is None else reserve_amount
+    )
+
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    target_days = days_in_month + buffer
+
+    orders = []
+    total_order_cost = 0.0
+
+    for _, row in df.iterrows():
+        icao = str(row.get("Icao", "")).strip()
+        supplies_per_day = float(row.get("SuppliesPerDay", 0) or 0)
+        current_supplies = float(row.get("Supplies", 0) or 0)
+
+        if supplies_per_day <= 0:
+            continue
+
+        required_kg = math.ceil(supplies_per_day * target_days)
+        deficit_kg = max(0, int(math.ceil(required_kg - current_supplies)))
+
+        if deficit_kg > 0:
+            cost = round(deficit_kg * unit_price, 2)
+            total_order_cost += cost
+            orders.append(
+                {
+                    "icao": icao,
+                    "airport": row.get("Airport", icao),
+                    "supplies_per_day": supplies_per_day,
+                    "current_kg": int(current_supplies),
+                    "required_kg": required_kg,
+                    "order_kg": deficit_kg,
+                    "estimated_cost": cost,
+                }
+            )
+
+    total_order_cost = round(total_order_cost, 2)
+    return {
+        "month_label": today.strftime("%m/%Y"),
+        "days_in_month": days_in_month,
+        "buffer_days": buffer,
+        "target_days": target_days,
+        "orders": orders,
+        "total_order_cost": total_order_cost,
+        "reserve_amount": reserve,
+        "total_required_funds": round(total_order_cost + reserve, 2),
+    }
 
 
 def _resolve_threshold(airport_code: str, fuel_type: str, global_default: int) -> int:

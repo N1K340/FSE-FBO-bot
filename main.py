@@ -257,6 +257,149 @@ def run_mx_monthly(test: bool = False):
     notifications.send_mx_embed(embed)
 
 
+# Monthly FBO Supplies Order
+def run_fbo_supplies_monthly(test: bool = False):
+    """Runs on the 1st of the month to top up FBO funds and order monthly supplies."""
+    is_first_of_month = datetime.date.today().day == 1
+    if not test and not is_first_of_month:
+        print("Skipping monthly FBO supplies check, it is not the 1st of the month.")
+        return
+
+    print("Running Monthly FBO Supplies Pipeline...")
+
+    try:
+        df = fse_api.create_test_data_frame() if test else fse_api.create_data_frame()
+    except Exception as e:
+        print(f"Error getting FBO datafeed: {e}")
+        return
+
+    plan = analytics.calculate_monthly_supplies_orders(df)
+
+    if not plan["orders"]:
+        embed = reporters.build_monthly_supplies_embed(
+            plan=plan,
+            available_cash=0.0,
+            transfer_status="Not Required",
+            transfer_notes="All FBOs sufficiently stocked.",
+            supply_actions=[],
+            test=test,
+        )
+        notifications.send_fbo_embed(embed)
+        return
+
+    # Pull live FSEGROUP1 balance (read-only) so TEST_MODE checks the real account
+    stats_df = fse_api.fetch_statistics_by_key(
+        test=False, target_acc=settings.fsegroup1
+    )
+    available_cash = analytics.get_account_balance(stats_df)
+    print(f"💰 FSEGROUP1 available balance: ${available_cash:,.2f}")
+
+    transfer_status = "Not Required"
+    transfer_notes = ""
+    supply_actions = []
+
+    needs_transfer = available_cash < plan["total_required_funds"]
+    needs_session = needs_transfer or settings.AUTO_BUY_SUPPLIES
+
+    if not needs_session:
+        supply_actions.append(
+            {
+                "icao": "ALL",
+                "status": "skipped",
+                "message": "AUTO_BUY_SUPPLIES is false (report only)",
+                "cost": 0.0,
+            }
+        )
+        embed = reporters.build_monthly_supplies_embed(
+            plan,
+            available_cash,
+            transfer_status,
+            transfer_notes,
+            supply_actions,
+            test=test,
+        )
+        notifications.send_fbo_embed(embed)
+        return
+
+    session = requests.Session()
+    try:
+        if not fse_api.login_fse_session(session):
+            transfer_status = "Failed" if needs_transfer else "Not Required"
+            transfer_notes = "Failed to authenticate FSE session."
+            supply_actions.append(
+                {
+                    "icao": "ALL",
+                    "status": "failed",
+                    "message": "Failed to authenticate FSE session",
+                    "cost": 0.0,
+                }
+            )
+        else:
+            # Step 2: Automated transfer if below (orders + $50,000 reserve)
+            if needs_transfer:
+                shortfall = plan["total_required_funds"] - available_cash
+                if not (
+                    settings.PERSONAL_ACC_ID
+                    and settings.FBO_ACC_ID
+                    and settings.FBO_ACC_NAME
+                ):
+                    transfer_status = "Failed"
+                    transfer_notes = (
+                        "Missing PERSONAL_ACC_ID, FBO_ACC_ID, or FBO_ACC_NAME in .env."
+                    )
+                else:
+                    ok = fse_api.send_fse_bank_transfer(
+                        session=session,
+                        source_id=settings.PERSONAL_ACC_ID,
+                        target_id=settings.FBO_ACC_ID,
+                        target_name=settings.FBO_ACC_NAME,
+                        amount=shortfall,
+                        comment=f"Monthly FBO supplies top-up ({plan['month_label']})",
+                        test=test,
+                    )
+                    if ok:
+                        transfer_status = "Success"
+                        transfer_notes = (
+                            f"Transferred ${shortfall:,.2f} to {settings.FBO_ACC_NAME}."
+                        )
+                        available_cash += shortfall if not test else 1.00
+                    else:
+                        transfer_status = "Failed"
+                        transfer_notes = f"Transfer of ${shortfall:,.2f} to {settings.FBO_ACC_NAME} failed."
+
+            # Step 3: Place one-shot orders (only if AUTO_BUY_SUPPLIES is enabled and transfer didn't fail)
+            if settings.AUTO_BUY_SUPPLIES and transfer_status != "Failed":
+                for item in plan["orders"]:
+                    res = fse_api.buy_fse_supplies(
+                        session=session,
+                        icao=item["icao"],
+                        amount_kg=item["order_kg"],
+                        group_id=settings.FBO_ACC_ID,
+                        dry_run=test,
+                    )
+                    supply_actions.append(res)
+            elif not settings.AUTO_BUY_SUPPLIES:
+                supply_actions.append(
+                    {
+                        "icao": "ALL",
+                        "status": "skipped",
+                        "message": "AUTO_BUY_SUPPLIES is false (report only)",
+                        "cost": 0.0,
+                    }
+                )
+    finally:
+        fse_api.logout_fse_session(session)
+
+    embed = reporters.build_monthly_supplies_embed(
+        plan, available_cash, transfer_status, transfer_notes, supply_actions, test=test
+    )
+    if test:
+        print(
+            f"Test Mode Supplies Embed:\nTitle: {embed.title}\nFields: {embed.fields}"
+        )
+    notifications.send_fbo_embed(embed)
+
+
 def run_heartbeat():
     """Once an hour sends a message to terminal to confirm operating"""
     print(f"{datetime.datetime.now()} fse-bot still running {__version__}")
@@ -265,6 +408,7 @@ def run_heartbeat():
 # Task scheduling - Times in UTC for Docker
 schedule.every().day.at("20:00").do(daily_fbo_check)
 schedule.every().day.at("20:00").do(run_mx_monthly)
+schedule.every().day.at("20:00").do(run_fbo_supplies_monthly)
 
 if __name__ == "__main__":
     if not settings.TEST_MODE:
@@ -279,3 +423,4 @@ if __name__ == "__main__":
         print(f"TEST MODE ENABLED")
         daily_fbo_check(settings.TEST_MODE)
         run_mx_monthly(settings.TEST_MODE)
+        run_fbo_supplies_monthly(settings.TEST_MODE)
