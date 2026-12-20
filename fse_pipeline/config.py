@@ -14,9 +14,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     TEST_MODE: bool = Field(default=False, validation_alias="TEST_MODE")
     AUTO_BUY_FUEL: bool = Field(default=False, validation_alias="AUTO_BUY_FUEL")
+    AUTO_BUY_SUPPLIES: bool = Field(default=False, validation_alias="AUTO_BUY_SUPPLIES")
 
     # FBO Thresholds
     supplies_threshold: int = 5  # Days
+    SUPPLIES_PRICE_PER_KG: float = 6.75  # Static FSE supplies price
     DEFAULT_AVGAS_THRESHOLD: int = 1770  # Default small strip Avgas limit
     DEFAULT_JET_THRESHOLD: int = 5580  # Default to 20ft tank limit (15k kg)
 
@@ -64,7 +66,15 @@ class Settings(BaseSettings):
     MAINT_ACC_NAME: str = Field(
         default="", validation_alias="MAINT_ACC_NAME"
     )  # Maintenance fund Account
-
+    FBO_ACC_ID: str = Field(
+        default="", validation_alias="FBO_ACC_ID"
+    )  # FBO Holding Account
+    FBO_ACC_NAME: str = Field(
+        default="", validation_alias="FBO_ACC_NAME"
+    )  # FBO Holding Account
+    supplies_monthly_reserve: float = Field(
+        default=50000.00, validation_alias="SUPPLIES_MONTHLY_RESERVE"
+    )
     monthly_buffer: float = Field(default=10000.00, validation_alias="MONTHLY_BUFFER")
 
     # Complex Structures
