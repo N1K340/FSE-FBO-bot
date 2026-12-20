@@ -8,6 +8,7 @@ def build_combined_fbo_embed(
     jeta_df: pd.DataFrame,
     avgas_df: pd.DataFrame,
     test: bool = False,
+    fuel_actions: list[dict] | None = None,
 ) -> Embed:
     """Compiles all FBO checks into a single clean, readable Discord embed."""
     title_prefix = "🧪 [TEST MODE] " if test else ""
@@ -51,6 +52,16 @@ def build_combined_fbo_embed(
             )
         embed.add_field(
             name="⛽ Avgas Orders Needed", value="\n".join(lines), inline=False
+        )
+    # 4. Automated Fuel Actions (only shown when AUTO_BUY_FUEL is enabled)
+    if fuel_actions:
+        icons = {"ordered": "✅", "skipped": "⏭️", "dry_run": "🧪", "failed": "❌"}
+        lines = [
+            f"{icons.get(a['status'], 'ℹ️')} **{a['icao']}**: {a['message']}"
+            for a in fuel_actions
+        ]
+        embed.add_field(
+            name="🤖 Automated Fuel Orders", value="\n".join(lines), inline=False
         )
 
     return embed

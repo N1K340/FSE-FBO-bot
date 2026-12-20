@@ -20,17 +20,74 @@ def daily_fbo_check(test: bool = False):
         print(f"Error getting datafeed: {e}")
         return
 
-    # 2. Measure Analytics processing
+    # 1. Analytics processing
     low_supplies = analytics.get_supply_warnings(df)
     low_jeta = analytics.get_jeta_warnings(df)
     low_avgas = analytics.get_avgas_warnings(df)
 
-    # 3. Measure Report Building
-    report_embed = reporters.build_combined_fbo_embed(
-        low_supplies, low_jeta, low_avgas, test=test
-    )
+    # 2. Optional auto-buy execution
+    fuel_actions = []
+    if settings.AUTO_BUY_FUEL and (not low_jeta.empty or not low_avgas.empty):
+        # Always pull live balance for FSEGROUP1 (read-only) so TEST_MODE verifies the real account
+        stats_df = fse_api.fetch_statistics_by_key(
+            test=False, target_acc=settings.fsegroup1
+        )
+        available_cash = analytics.get_account_balance(stats_df)
+        print(f"💰 FSEGROUP1 available balance: ${available_cash:,.2f}")
 
-    # 4. Measure Discord Webhook Network Call
+        orders_to_place = {}
+
+        for _, row in low_jeta.iterrows():
+            fbo_id = int(row["FboId"])
+            entry = orders_to_place.setdefault(
+                fbo_id, {"icao": row["Icao"], "100ll": 0, "jeta": 0}
+            )
+            entry["jeta"] = settings.DEFAULT_JET_ORDER_KG
+
+        for _, row in low_avgas.iterrows():
+            fbo_id = int(row["FboId"])
+            entry = orders_to_place.setdefault(
+                fbo_id, {"icao": row["Icao"], "100ll": 0, "jeta": 0}
+            )
+            entry["100ll"] = settings.DEFAULT_AVGAS_ORDER_KG
+
+        session = requests.Session()
+        try:
+            if fse_api.login_fse_session(session):
+                for fbo_id, order in orders_to_place.items():
+                    result = fse_api.order_fse_bulk_fuel(
+                        session=session,
+                        fbo_id=fbo_id,
+                        icao=order["icao"],
+                        amount_100ll=order["100ll"],
+                        amount_jeta=order["jeta"],
+                        available_cash=available_cash,
+                        dry_run=test,
+                    )
+                    fuel_actions.append(result)
+
+                    # Deduct cost of any confirmed order from our running balance
+                    if result.get("cost"):
+                        available_cash -= result["cost"]
+            else:
+                fuel_actions.append(
+                    {
+                        "icao": "ALL",
+                        "status": "failed",
+                        "message": "Failed to authenticate FSE session for bulk fuel ordering",
+                    }
+                )
+        finally:
+            fse_api.logout_fse_session(session)
+
+    # 3. Report Building & Discord Delivery
+    report_embed = reporters.build_combined_fbo_embed(
+        low_supplies,
+        low_jeta,
+        low_avgas,
+        test=test,
+        fuel_actions=fuel_actions or None,
+    )
     notifications.send_fbo_embed(report_embed)
 
 
