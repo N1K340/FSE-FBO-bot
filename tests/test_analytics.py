@@ -10,7 +10,9 @@ class TestResolveOrderKg:
         ("tank", "expected"),
         [("10ft", 5000), ("20ft", 10000), ("40ft", 15000)],
     )
-    def test_named_tank_sizes_resolve_to_expected_kg(self, isolate_settings, tank, expected):
+    def test_named_tank_sizes_resolve_to_expected_kg(
+        self, isolate_settings, tank, expected
+    ):
         isolate_settings.fbo_overrides = {"YBMA": {"jet": tank}}
         assert analytics.resolve_order_kg("YBMA", "jet", 10000) == expected
 
@@ -20,7 +22,9 @@ class TestResolveOrderKg:
         assert analytics.resolve_order_kg("YBMA", "avgas", 5000) == 5000
 
     @pytest.mark.parametrize("override_val", [4000, "4000", "99ft", None])
-    def test_non_tank_name_override_falls_back_to_default(self, isolate_settings, override_val):
+    def test_non_tank_name_override_falls_back_to_default(
+        self, isolate_settings, override_val
+    ):
         isolate_settings.fbo_overrides = {"YBMA": {"jet": override_val}}
         assert analytics.resolve_order_kg("YBMA", "jet", 10000) == 10000
 
@@ -28,18 +32,22 @@ class TestResolveOrderKg:
 class TestResolveThreshold:
     def test_named_tank_threshold(self, isolate_settings):
         isolate_settings.fbo_overrides = {"YBMA": {"jet": "40ft", "avgas": "20ft"}}
-        assert analytics._resolve_threshold("YBMA", "jet", 5580) == 9300
-        assert analytics._resolve_threshold("YBMA", "avgas", 1770) == 5580
+        assert analytics._resolve_threshold("YBMA", "jet", 3720) == 6700
+        assert analytics._resolve_threshold("YBMA", "avgas", 1090) == 3720
 
     @pytest.mark.parametrize("raw_val,expected", [(4200, 4200), ("3500", 3500)])
-    def test_numeric_and_numeric_string_override(self, isolate_settings, raw_val, expected):
+    def test_numeric_and_numeric_string_override(
+        self, isolate_settings, raw_val, expected
+    ):
         isolate_settings.fbo_overrides = {"YNTN": {"jet": raw_val}}
-        assert analytics._resolve_threshold("YNTN", "jet", 5580) == expected
+        assert analytics._resolve_threshold("YNTN", "jet", 3720) == expected
 
     @pytest.mark.parametrize("bad_val", ["unknown", "not-a-number", None])
-    def test_invalid_or_none_override_falls_back_to_default(self, isolate_settings, bad_val):
+    def test_invalid_or_none_override_falls_back_to_default(
+        self, isolate_settings, bad_val
+    ):
         isolate_settings.fbo_overrides = {"YNTN": {"jet": bad_val}}
-        assert analytics._resolve_threshold("YNTN", "jet", 5580) == 5580
+        assert analytics._resolve_threshold("YNTN", "jet", 3720) == 3720
 
 
 class TestFuelAndSupplyWarnings:
@@ -55,28 +63,49 @@ class TestFuelAndSupplyWarnings:
     def test_get_jeta_warnings_applies_overrides_and_price_filter(
         self, isolate_settings, sample_fbo_df
     ):
-        # YTMO has 6700 gal: healthy under default 5580, LOW under 40ft (9300)
-        isolate_settings.fbo_overrides = {"YTMO": {"jet": "40ft"}}
-        original_cols = list(sample_fbo_df.columns)
+        # YMHU has 4450 gal: healthy under default 3720, LOW under 40ft (6700)
+        # YTMO has 6700 gal: exact boundary under 40ft (6700) -> NOT warned
+        low_row = sample_fbo_df.loc[sample_fbo_df["Icao"] == "YMHU"].copy()
+        low_row["Icao"] = "YLOW"
+        low_row["FuelJetAGal"] = 3500
+        df = pd.concat([sample_fbo_df, low_row], ignore_index=True)
 
-        warnings = analytics.get_jeta_warnings(sample_fbo_df)
+        isolate_settings.fbo_overrides = {
+            "YMHU": {"jet": "40ft"},
+            "YTMO": {"jet": "40ft"},
+        }
+        original_cols = list(df.columns)
+
+        warnings = analytics.get_jeta_warnings(df)
         assert "YCCY" not in list(warnings["Icao"])  # PriceJetAGal == 0
-        assert set(warnings["Icao"]) == {"YBMA", "YNTN", "YTMO", "YMHU"}
-        assert warnings.loc[warnings["Icao"] == "YTMO", "CustomJetThreshold"].iloc[0] == 9300
+        assert "YTMO" not in list(warnings["Icao"])  # 6700 >= 6700
+        assert set(warnings["Icao"]) == {"YMHU", "YLOW"}
+        assert (
+            warnings.loc[warnings["Icao"] == "YMHU", "CustomJetThreshold"].iloc[0]
+            == 6700
+        )
+        assert (
+            warnings.loc[warnings["Icao"] == "YLOW", "CustomJetThreshold"].iloc[0]
+            == 3720
+        )
         # Caller DataFrame must not be mutated
-        assert list(sample_fbo_df.columns) == original_cols
+        assert list(df.columns) == original_cols
 
     def test_get_avgas_warnings_applies_overrides_and_price_filter(
         self, isolate_settings, sample_fbo_df
     ):
-        # YMHU has 1905 gal: healthy under default 1770, LOW under 20ft (5580)
+        # YMHU has 1905 gal: healthy under default 1090, LOW under 20ft (3720)
         isolate_settings.fbo_overrides = {"YMHU": {"avgas": "20ft"}}
 
         warnings = analytics.get_avgas_warnings(sample_fbo_df)
         assert "YCCY" not in list(warnings["Icao"])  # Price100LLGal == 0
-        assert "YTMO" not in list(warnings["Icao"])  # 3002 >= 1770
-        assert set(warnings["Icao"]) == {"YBMA", "YNTN", "YMHU"}
-        assert warnings.loc[warnings["Icao"] == "YMHU", "CustomAvgasThreshold"].iloc[0] == 5580
+        assert "YNTN" not in list(warnings["Icao"])  # 1166 >= 1090
+        assert "YTMO" not in list(warnings["Icao"])  # 3002 >= 1090
+        assert set(warnings["Icao"]) == {"YBMA", "YMHU"}
+        assert (
+            warnings.loc[warnings["Icao"] == "YMHU", "CustomAvgasThreshold"].iloc[0]
+            == 3720
+        )
 
 
 class TestMonthlySuppliesOrders:
@@ -158,7 +187,9 @@ class TestAircraftAndAccountAnalytics:
     def test_convert_dec(self, time_str, expected):
         assert analytics._convert_dec(time_str) == pytest.approx(expected)
 
-    def test_calculate_aircraft_lease_cost_and_immutability(self, sample_flight_logs_df):
+    def test_calculate_aircraft_lease_cost_and_immutability(
+        self, sample_flight_logs_df
+    ):
         flights_only = sample_flight_logs_df[sample_flight_logs_df["Type"] == "flight"]
         original_cols = list(flights_only.columns)
 
@@ -169,19 +200,27 @@ class TestAircraftAndAccountAnalytics:
         assert list(flights_only.columns) == original_cols
 
     def test_calculate_aircraft_lease_cost_empty_or_missing_column(self):
-        assert analytics.calculate_aircraft_lease_cost(pd.DataFrame(), 500.0) == (0.0, 0.0)
+        assert analytics.calculate_aircraft_lease_cost(pd.DataFrame(), 500.0) == (
+            0.0,
+            0.0,
+        )
         assert analytics.calculate_aircraft_lease_cost(
             pd.DataFrame([{"Other": 1}]), 500.0
         ) == (0.0, 0.0)
 
     def test_calculate_monthly_aircraft_fees(self, sample_aircraft_df):
-        assert analytics.calculate_monthly_aircraft_fees(sample_aircraft_df) == pytest.approx(
-            59408.00
-        )
+        assert analytics.calculate_monthly_aircraft_fees(
+            sample_aircraft_df
+        ) == pytest.approx(59408.00)
         assert analytics.calculate_monthly_aircraft_fees(pd.DataFrame()) == 0.0
-        assert analytics.calculate_monthly_aircraft_fees(pd.DataFrame([{"Reg": "X"}])) == 0.0
+        assert (
+            analytics.calculate_monthly_aircraft_fees(pd.DataFrame([{"Reg": "X"}]))
+            == 0.0
+        )
 
     def test_get_account_balance(self, sample_stats_df):
-        assert analytics.get_account_balance(sample_stats_df) == pytest.approx(126104.96)
+        assert analytics.get_account_balance(sample_stats_df) == pytest.approx(
+            126104.96
+        )
         assert analytics.get_account_balance(pd.DataFrame()) == 0.0
         assert analytics.get_account_balance(pd.DataFrame([{"Other": 99}])) == 0.0

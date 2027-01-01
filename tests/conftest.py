@@ -32,14 +32,14 @@ def isolate_settings(monkeypatch):
     monkeypatch.setattr(settings, "AUTO_BUY_SUPPLIES", False)
     monkeypatch.setattr(settings, "supplies_threshold", 5)
     monkeypatch.setattr(settings, "SUPPLIES_PRICE_PER_KG", 6.75)
-    monkeypatch.setattr(settings, "DEFAULT_AVGAS_THRESHOLD", 1770)
-    monkeypatch.setattr(settings, "DEFAULT_JET_THRESHOLD", 5580)
+    monkeypatch.setattr(settings, "DEFAULT_AVGAS_THRESHOLD", 1090)
+    monkeypatch.setattr(settings, "DEFAULT_JET_THRESHOLD", 3720)
     monkeypatch.setattr(settings, "DEFAULT_AVGAS_ORDER_KG", 5000)
     monkeypatch.setattr(settings, "DEFAULT_JET_ORDER_KG", 10000)
     monkeypatch.setattr(
         settings,
         "TANK_THRESHOLDS",
-        {"10ft": 1770, "20ft": 5580, "40ft": 9300},
+        {"10ft": 1090, "20ft": 3720, "40ft": 6700},
     )
     monkeypatch.setattr(
         settings,
@@ -71,7 +71,9 @@ def isolate_settings(monkeypatch):
 def make_response():
     """Factory producing minimal HTTP response mocks compatible with requests."""
 
-    def _factory(text: str = "", status_code: int = 200, http_error: Exception | None = None):
+    def _factory(
+        text: str = "", status_code: int = 200, http_error: Exception | None = None
+    ):
         resp = MagicMock()
         resp.text = text
         resp.status_code = status_code

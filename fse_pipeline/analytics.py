@@ -4,6 +4,7 @@ import calendar
 import math
 import pandas as pd
 from fse_pipeline.config import settings
+from fse_pipeline.logger import logger
 
 
 # FBO Analytics
@@ -100,6 +101,10 @@ def _resolve_threshold(airport_code: str, fuel_type: str, global_default: int) -
     try:
         return int(val)
     except (ValueError, TypeError):
+        logger.warning(
+            f"⚠️ Invalid {fuel_type} threshold override {val!r} for {airport_code}; "
+            f"using default {global_default}."
+        )
         return global_default
 
 
@@ -141,10 +146,15 @@ def calc_target_date() -> tuple[str, str]:
 
 def _convert_dec(time_str: str):
     """Converts a 'HH:MM' string to decimal hours."""
+    if pd.isna(time_str) or not str(time_str).strip():
+        return 0.0
     try:
         hours, minutes = map(int, str(time_str).split(":"))
         return hours + (minutes / 60)
     except ValueError:
+        logger.warning(
+            f"⚠️ Could not parse FlightTime value {time_str!r}; treating as 0.0 hrs."
+        )
         return 0.0
 
 
@@ -175,11 +185,24 @@ def calculate_monthly_aircraft_fees(df: pd.DataFrame) -> float:
     fee_cols = [col for col in df.columns if "monthly" in col.lower()]
     if fee_cols:
         return float(df[fee_cols[0]].sum())
+    logger.warning(
+        f"⚠️ No 'monthly' fee column found in aircraft datafeed "
+        f"(columns: {list(df.columns)}); defaulting to $0.00."
+    )
     return 0.0
 
 
 def get_account_balance(df: pd.DataFrame) -> float:
     """Extracts available cash balance (Personal_balance) from statistics datafeed."""
-    if df.empty or "Personal_balance" not in df.columns:
+    if df.empty:
+        logger.warning(
+            "⚠️ Statistics datafeed is empty; defaulting account balance to $0.00."
+        )
+        return 0.0
+    if "Personal_balance" not in df.columns:
+        logger.warning(
+            f"⚠️ 'Personal_balance' column missing from statistics datafeed "
+            f"(columns: {list(df.columns)}); defaulting to $0.00."
+        )
         return 0.0
     return float(df["Personal_balance"].iloc[0])

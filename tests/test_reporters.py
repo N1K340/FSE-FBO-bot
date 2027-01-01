@@ -14,9 +14,22 @@ def test_build_combined_fbo_embed_empty_healthy_state():
 
 
 def test_build_combined_fbo_embed_with_warnings_and_actions():
-    supplies = pd.DataFrame([{"Airport": "Cloncurry", "SuppliedDays": 2}])
-    jeta = pd.DataFrame([{"Airport": "Mt Isa", "FuelJetA": 11469}])
-    avgas = pd.DataFrame([{"Airport": "Normanton", "Fuel100LL": 3134}])
+    supplies = pd.DataFrame(
+        [{"Airport": "Cloncurry", "Icao": "YCCY", "SuppliedDays": 2}]
+    )
+    jeta = pd.DataFrame(
+        [{"Airport": "Mt Isa", "Icao": "YBMA", "FuelJetA": 11469, "FuelJetAGal": 4267}]
+    )
+    avgas = pd.DataFrame(
+        [
+            {
+                "Airport": "Normanton",
+                "Icao": "YNTN",
+                "Fuel100LL": 3134,
+                "Fuel100LLGal": 1166,
+            }
+        ]
+    )
     actions = [
         {"icao": "YBMA", "status": "ordered", "message": "Ordered 15,000 kg JetA"},
         {"icao": "YNTN", "status": "custom_unknown", "message": "Note"},
@@ -29,11 +42,16 @@ def test_build_combined_fbo_embed_with_warnings_and_actions():
     field_names = [f.name for f in embed.fields]
     assert len(field_names) == 4
     assert any("Low Supplies" in n for n in field_names)
-    assert any("Jet-A" in n for n in field_names)
-    assert any("Avgas" in n for n in field_names)
+    assert any("Jet-A Below Threshold" in n for n in field_names)
+    assert any("Avgas Below Threshold" in n for n in field_names)
     assert any("Automated Fuel Orders" in n for n in field_names)
+    assert "(YCCY)" in embed.fields[0].value
+    assert "(YBMA)" in embed.fields[1].value
     assert "11,469 kg" in embed.fields[1].value
+    assert "4,267 gal" in embed.fields[1].value
+    assert "(YNTN)" in embed.fields[2].value
     assert "3,134 kg" in embed.fields[2].value
+    assert "1,166 gal" in embed.fields[2].value
     assert "YBMA" in embed.fields[3].value
     assert "YNTN" in embed.fields[3].value
 

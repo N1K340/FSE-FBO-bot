@@ -8,10 +8,12 @@ class TestTankMappings:
     def test_default_tank_thresholds_and_order_sizes(self):
         cfg = Settings(_env_file=None)
         assert cfg.TANK_THRESHOLDS == {
-            "10ft": 1770,
-            "20ft": 5580,
-            "40ft": 9300,
+            "10ft": 1090,
+            "20ft": 3720,
+            "40ft": 6700,
         }
+        assert cfg.DEFAULT_AVGAS_THRESHOLD == 1090
+        assert cfg.DEFAULT_JET_THRESHOLD == 3720
         assert cfg.TANK_ORDER_KG == {
             "10ft": 5000,
             "20ft": 10000,
@@ -27,7 +29,9 @@ class TestTankMappings:
         monkeypatch.setenv("DEFAULT_JET_ORDER_KG", "15000")
         monkeypatch.setenv("SUPPLIES_MONTHLY_RESERVE", "75000.50")
         monkeypatch.setenv("MONTHLY_BUFFER", "12500.25")
-        monkeypatch.setenv("FBO_OVERRIDES", "{'YBMA': {'jet': '40ft', 'avgas': '20ft'}}")
+        monkeypatch.setenv(
+            "FBO_OVERRIDES", "{'YBMA': {'jet': '40ft', 'avgas': '20ft'}}"
+        )
         monkeypatch.setenv("AIRCRAFT", '{"VH-NUO": 1000, "A62-001": 700}')
 
         cfg = Settings(_env_file=None)
@@ -47,7 +51,9 @@ class TestParseDictString:
         assert result == {"YBMA": {"jet": "40ft"}}
 
     def test_python_literal_string(self):
-        result = Settings.parse_dict_string("{'YBMA': {'jet': '40ft', 'avgas': '20ft'}}")
+        result = Settings.parse_dict_string(
+            "{'YBMA': {'jet': '40ft', 'avgas': '20ft'}}"
+        )
         assert result == {"YBMA": {"jet": "40ft", "avgas": "20ft"}}
 
     @pytest.mark.parametrize("raw", ["", "   ", "\t\n"])

@@ -141,7 +141,7 @@ services:
 #### Changed
 - Lowered bulk fuel reorder thresholds (`10ft`: 1,090 gal, `20ft`: 3,720 gal, `40ft`: 6,700 gal) to reduce unnecessary orders on borderline tanks and keep 5,000 kg top-ups within safe `10ft` tank capacity.
 - Updated the daily Discord fuel report headings from "Orders Needed" to "Below Threshold" so they read cleanly alongside automated order results.
-- Routed automated bulk fuel order status messages and Discord delivery errors into the unified timestamped log output.
+- Replaced remaining console print() calls across the bot with structured timestamped logging (with severity levels) routed to both stdout and logs/fse_bot.log.
 
 #### Fixed
 - Removed duplicate airport lookup messages from the console output during daily FBO checks.

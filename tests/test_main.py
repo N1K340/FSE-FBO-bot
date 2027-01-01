@@ -12,7 +12,9 @@ class TestDailyFboCheck:
     def test_datafeed_error_aborts_without_sending_embed(self, monkeypatch):
         send_mock = MagicMock()
         monkeypatch.setattr(
-            main.fse_api, "create_data_frame", MagicMock(side_effect=RuntimeError("API down"))
+            main.fse_api,
+            "create_data_frame",
+            MagicMock(side_effect=RuntimeError("API down")),
         )
         monkeypatch.setattr(main.notifications, "send_fbo_embed", send_mock)
 
@@ -45,11 +47,15 @@ class TestDailyFboCheck:
         isolate_settings.fbo_overrides = {"YBMA": {"jet": "40ft", "avgas": "20ft"}}
 
         df = sample_fbo_df[sample_fbo_df["Icao"].isin(["YBMA", "YNTN", "YTMO"])].copy()
+        # Lower YNTN below updated defaults (20ft jet: 3720, 10ft avgas: 1090)
+        df.loc[df["Icao"] == "YNTN", ["FuelJetAGal", "Fuel100LLGal"]] = [3500, 1000]
 
         stats_mock = MagicMock(return_value=sample_stats_df)  # 126104.96
         order_calls = []
 
-        def _fake_order(session, fbo_id, icao, amount_100ll, amount_jeta, available_cash, dry_run):
+        def _fake_order(
+            session, fbo_id, icao, amount_100ll, amount_jeta, available_cash, dry_run
+        ):
             order_calls.append(
                 {
                     "fbo_id": fbo_id,
@@ -78,7 +84,9 @@ class TestDailyFboCheck:
         main.daily_fbo_check(test=True)
 
         # Balance check always reads live FSEGROUP1 (test=False)
-        stats_mock.assert_called_once_with(test=False, target_acc=isolate_settings.fsegroup1)
+        stats_mock.assert_called_once_with(
+            test=False, target_acc=isolate_settings.fsegroup1
+        )
         logout_mock.assert_called_once()
 
         assert len(order_calls) == 2
@@ -125,7 +133,9 @@ class TestDailyFboCheck:
         embed_mock = MagicMock(return_value="embed")
 
         monkeypatch.setattr(main.fse_api, "create_data_frame", lambda: sample_fbo_df)
-        monkeypatch.setattr(main.fse_api, "fetch_statistics_by_key", lambda **kw: sample_stats_df)
+        monkeypatch.setattr(
+            main.fse_api, "fetch_statistics_by_key", lambda **kw: sample_stats_df
+        )
         monkeypatch.setattr(main.fse_api, "login_fse_session", lambda s: False)
         monkeypatch.setattr(main.fse_api, "logout_fse_session", logout_mock)
         monkeypatch.setattr(main.reporters, "build_combined_fbo_embed", embed_mock)
@@ -144,11 +154,15 @@ class TestDailyFboCheck:
         logout_mock = MagicMock()
 
         monkeypatch.setattr(main.fse_api, "create_data_frame", lambda: sample_fbo_df)
-        monkeypatch.setattr(main.fse_api, "fetch_statistics_by_key", lambda **kw: sample_stats_df)
+        monkeypatch.setattr(
+            main.fse_api, "fetch_statistics_by_key", lambda **kw: sample_stats_df
+        )
         monkeypatch.setattr(main.fse_api, "login_fse_session", lambda s: True)
         monkeypatch.setattr(main.fse_api, "logout_fse_session", logout_mock)
         monkeypatch.setattr(
-            main.fse_api, "order_fse_bulk_fuel", MagicMock(side_effect=RuntimeError("boom"))
+            main.fse_api,
+            "order_fse_bulk_fuel",
+            MagicMock(side_effect=RuntimeError("boom")),
         )
 
         with pytest.raises(RuntimeError, match="boom"):
@@ -157,7 +171,9 @@ class TestDailyFboCheck:
 
 
 class TestRunMxMonthly:
-    def test_skips_when_not_last_day_of_month_in_live_mode(self, monkeypatch, fake_utc_module):
+    def test_skips_when_not_last_day_of_month_in_live_mode(
+        self, monkeypatch, fake_utc_module
+    ):
         monkeypatch.setattr(main, "datetime", fake_utc_module(2027, 1, 15))
         fetch_mock = MagicMock()
         monkeypatch.setattr(main.fse_api, "fetch_aircraft_by_key", fetch_mock)
@@ -165,7 +181,9 @@ class TestRunMxMonthly:
         main.run_mx_monthly(test=False)
         fetch_mock.assert_not_called()
 
-    @pytest.mark.parametrize("date_tuple", [(2027, 2, 28), (2024, 2, 29), (2027, 12, 31)])
+    @pytest.mark.parametrize(
+        "date_tuple", [(2027, 2, 28), (2024, 2, 29), (2027, 12, 31)]
+    )
     def test_runs_on_last_day_of_month_without_transfers_when_funded_and_zero_lease(
         self, monkeypatch, fake_utc_module, isolate_settings, date_tuple
     ):
@@ -219,7 +237,9 @@ class TestRunMxMonthly:
         monkeypatch.setattr(
             main.fse_api,
             "fetch_aircraft_flight_logs",
-            lambda reg, m, y, test: pd.DataFrame([{"Type": "flight", "FlightTime": "2:00"}]),
+            lambda reg, m, y, test: pd.DataFrame(
+                [{"Type": "flight", "FlightTime": "2:00"}]
+            ),
         )
         monkeypatch.setattr(
             main.fse_api,
@@ -269,7 +289,9 @@ class TestRunMxMonthly:
         monkeypatch.setattr(
             main.fse_api,
             "fetch_aircraft_flight_logs",
-            lambda reg, m, y, test: pd.DataFrame([{"Type": "flight", "FlightTime": "2:00"}]),
+            lambda reg, m, y, test: pd.DataFrame(
+                [{"Type": "flight", "FlightTime": "2:00"}]
+            ),
         )
         monkeypatch.setattr(
             main.fse_api,
@@ -306,12 +328,21 @@ class TestRunFboSuppliesMonthly:
         main.run_fbo_supplies_monthly(test=False)
         fetch_mock.assert_not_called()
 
-    def test_no_orders_needed_skips_balance_and_login(self, monkeypatch, fake_utc_module):
+    def test_no_orders_needed_skips_balance_and_login(
+        self, monkeypatch, fake_utc_module
+    ):
         frozen = fake_utc_module(2027, 1, 1)
         monkeypatch.setattr(main, "datetime", frozen)
         monkeypatch.setattr(analytics, "datetime", frozen)
         full_df = pd.DataFrame(
-            [{"Icao": "YCCY", "Airport": "Cloncurry", "SuppliesPerDay": 10, "Supplies": 10000}]
+            [
+                {
+                    "Icao": "YCCY",
+                    "Airport": "Cloncurry",
+                    "SuppliesPerDay": 10,
+                    "Supplies": 10000,
+                }
+            ]
         )
         stats_mock = MagicMock()
         login_mock = MagicMock()
@@ -320,7 +351,9 @@ class TestRunFboSuppliesMonthly:
         monkeypatch.setattr(main.fse_api, "create_data_frame", lambda: full_df)
         monkeypatch.setattr(main.fse_api, "fetch_statistics_by_key", stats_mock)
         monkeypatch.setattr(main.fse_api, "login_fse_session", login_mock)
-        monkeypatch.setattr(main.reporters, "build_monthly_supplies_embed", embed_builder)
+        monkeypatch.setattr(
+            main.reporters, "build_monthly_supplies_embed", embed_builder
+        )
         monkeypatch.setattr(main.notifications, "send_fbo_embed", MagicMock())
 
         main.run_fbo_supplies_monthly(test=False)
@@ -338,7 +371,14 @@ class TestRunFboSuppliesMonthly:
         isolate_settings.supplies_monthly_reserve = 50000.0
 
         df = pd.DataFrame(
-            [{"Icao": "YCCY", "Airport": "Cloncurry", "SuppliesPerDay": 20, "Supplies": 0}]
+            [
+                {
+                    "Icao": "YCCY",
+                    "Airport": "Cloncurry",
+                    "SuppliesPerDay": 20,
+                    "Supplies": 0,
+                }
+            ]
         )
         buy_mock = MagicMock()
         logout_mock = MagicMock()
@@ -354,7 +394,9 @@ class TestRunFboSuppliesMonthly:
         monkeypatch.setattr(main.fse_api, "logout_fse_session", logout_mock)
         monkeypatch.setattr(main.fse_api, "send_fse_bank_transfer", lambda **kw: False)
         monkeypatch.setattr(main.fse_api, "buy_fse_supplies", buy_mock)
-        monkeypatch.setattr(main.reporters, "build_monthly_supplies_embed", embed_builder)
+        monkeypatch.setattr(
+            main.reporters, "build_monthly_supplies_embed", embed_builder
+        )
         monkeypatch.setattr(main.notifications, "send_fbo_embed", MagicMock())
 
         main.run_fbo_supplies_monthly(test=False)
@@ -372,12 +414,24 @@ class TestRunFboSuppliesMonthly:
         isolate_settings.supplies_monthly_reserve = 50000.0
 
         df = pd.DataFrame(
-            [{"Icao": "YCCY", "Airport": "Cloncurry", "SuppliesPerDay": 20, "Supplies": 0}]
+            [
+                {
+                    "Icao": "YCCY",
+                    "Airport": "Cloncurry",
+                    "SuppliesPerDay": 20,
+                    "Supplies": 0,
+                }
+            ]
         )
         # Jan 2027 = 31d + 5d buffer = 36d * 20 = 720 kg * 6.75 = 4860.00; total = 54860.00
         transfer_mock = MagicMock(return_value=True)
         buy_mock = MagicMock(
-            return_value={"icao": "YCCY", "status": "ordered", "message": "ok", "cost": 4860.0}
+            return_value={
+                "icao": "YCCY",
+                "status": "ordered",
+                "message": "ok",
+                "cost": 4860.0,
+            }
         )
         logout_mock = MagicMock()
         embed_builder = MagicMock(return_value=MagicMock(title="Sup", fields=[]))
@@ -392,7 +446,9 @@ class TestRunFboSuppliesMonthly:
         monkeypatch.setattr(main.fse_api, "logout_fse_session", logout_mock)
         monkeypatch.setattr(main.fse_api, "send_fse_bank_transfer", transfer_mock)
         monkeypatch.setattr(main.fse_api, "buy_fse_supplies", buy_mock)
-        monkeypatch.setattr(main.reporters, "build_monthly_supplies_embed", embed_builder)
+        monkeypatch.setattr(
+            main.reporters, "build_monthly_supplies_embed", embed_builder
+        )
         monkeypatch.setattr(main.notifications, "send_fbo_embed", MagicMock())
 
         main.run_fbo_supplies_monthly(test=False)
@@ -415,7 +471,14 @@ class TestRunFboSuppliesMonthly:
         isolate_settings.FBO_ACC_ID = ""
 
         df = pd.DataFrame(
-            [{"Icao": "YCCY", "Airport": "Cloncurry", "SuppliesPerDay": 20, "Supplies": 0}]
+            [
+                {
+                    "Icao": "YCCY",
+                    "Airport": "Cloncurry",
+                    "SuppliesPerDay": 20,
+                    "Supplies": 0,
+                }
+            ]
         )
         buy_mock = MagicMock()
         embed_builder = MagicMock(return_value=MagicMock(title="Sup", fields=[]))
@@ -429,7 +492,9 @@ class TestRunFboSuppliesMonthly:
         monkeypatch.setattr(main.fse_api, "login_fse_session", lambda s: True)
         monkeypatch.setattr(main.fse_api, "logout_fse_session", MagicMock())
         monkeypatch.setattr(main.fse_api, "buy_fse_supplies", buy_mock)
-        monkeypatch.setattr(main.reporters, "build_monthly_supplies_embed", embed_builder)
+        monkeypatch.setattr(
+            main.reporters, "build_monthly_supplies_embed", embed_builder
+        )
         monkeypatch.setattr(main.notifications, "send_fbo_embed", MagicMock())
 
         main.run_fbo_supplies_monthly(test=False)
@@ -439,11 +504,15 @@ class TestRunFboSuppliesMonthly:
 
 
 class TestSafeRunAndHeartbeat:
-    def test_run_heartbeat_prints_version(self, capsys):
+    def test_run_heartbeat_logs_version(self, monkeypatch):
+        info_mock = MagicMock()
+        monkeypatch.setattr(main.logger, "info", info_mock)
+
         main.run_heartbeat()
-        out = capsys.readouterr().out
-        assert "fse-bot still running" in out
-        assert main.__version__ in out
+        info_mock.assert_called_once()
+        logged_msg = info_mock.call_args.args[0]
+        assert "fse-bot still running" in logged_msg
+        assert main.__version__ in logged_msg
 
     def test_safe_run_passes_args_and_swallows_exceptions(self, monkeypatch):
         received = {}
