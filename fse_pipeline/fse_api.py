@@ -3,6 +3,7 @@ import re
 import sys
 import requests
 import time
+import io
 import pandas as pd
 import xml.etree.ElementTree as ET
 
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 from fse_pipeline.config import settings
 from fse_pipeline import reporters, notifications
+from fse_pipeline.logger import logger
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "tests" / "test_data"
 TEST_FLIGHT_LOGS_PATH = TEST_DATA_DIR / "Flight Logs by Reg.csv"
@@ -20,7 +22,29 @@ BASE_URL = "https://server.fseconomy.net/userctl"
 BULK_FUEL_PAGE_URL = "https://server.fseconomy.net/buybulkfuel.jsp"
 BULK_FUEL_CONFIRM_URL = "https://server.fseconomy.net/buybulkfuelconfirm.jsp"
 
+
 # FBO Data Feeds
+def _fetch_csv_datafeed(url: str, label: str) -> pd.DataFrame:
+    """Fetches an FSE CSV datafeed with a timeout, error checking, and key-safe errors."""
+    try:
+        resp = requests.get(url, timeout=15)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise FSENetworkError(f"Failed to fetch {label}: {type(e).__name__}") from e
+
+    body = resp.text.strip()
+    if body.startswith("<?xml") or body.startswith("<Error>"):
+        try:
+            root = ET.fromstring(body)
+            if root.tag == "Error":
+                msg = root.text.strip() if root.text else "Unknown FSE error"
+                raise FSEAPIError(f"FSE API error for {label}: {msg}")
+        except ET.ParseError as e:
+            raise FSEAPIError(f"Malformed XML response for {label}") from e
+
+    if not body:
+        return pd.DataFrame()
+    return pd.read_csv(io.StringIO(body))
 
 
 def create_test_data_frame():
@@ -29,12 +53,11 @@ def create_test_data_frame():
 
 
 def create_data_frame():
-    url = f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}&format=csv&query=fbos&search=key&readaccesskey={settings.fsegroup1}"
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error getting datafeed: {e}")
-        sys.exit(1)
+    url = (
+        f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
+        f"&format=csv&query=fbos&search=key&readaccesskey={settings.fsegroup1}"
+    )
+    return _fetch_csv_datafeed(url, "FBOs By Key")
 
 
 # FBO Consumables Functions
@@ -48,7 +71,7 @@ def check_bulk_fuel_status(session: requests.Session, fbo_id: int | str) -> dict
         resp.raise_for_status()
         html = resp.text
     except Exception as e:
-        print(f"❌ Error checking bulk fuel status for FboId {fbo_id}: {e}")
+        logger.error(f"❌ Error checking bulk fuel status for FboId {fbo_id}: {e}")
         return {"status": "error", "can_order": False, "eta": None}
 
     if "Not logged in" in html or "Session expired" in html:
@@ -106,7 +129,7 @@ def order_fse_bulk_fuel(
             msg = "24h cooldown active"
         else:
             msg = f"Blocked ({gate['status']})"
-        print(f"⏭️ {icao}: {msg}")
+        logger.info(f"⏭️ {icao}: {msg}")
         return {"icao": icao, "status": "skipped", "message": msg}
 
     # 2. In dry_run / test mode, stop right after confirming the page is open
@@ -114,7 +137,7 @@ def order_fse_bulk_fuel(
         msg = (
             f"[DRY RUN] Would order {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA"
         )
-        print(f"🧪 {icao}: {msg}")
+        logger.info(f"🧪 {icao}: {msg}")
         return {"icao": icao, "status": "dry_run", "message": msg}
 
     # 3. Request server-generated quote & hidden confirmation inputs
@@ -156,12 +179,13 @@ def order_fse_bulk_fuel(
             f"Insufficient funds (need ${quoted_price:,}, "
             f"have ${available_cash:,.2f})"
         )
-        print(f"🛑 {icao}: {msg}")
+        logger.warning(f"🛑 {icao}: {msg}")
         return {"icao": icao, "status": "skipped", "message": msg}
 
     # 4. Submit final order to userctl
     try:
         resp2 = session.post(BASE_URL, data=hidden_inputs, timeout=10)
+        resp2.raise_for_status()
         res_text = resp2.text
 
         if "Not logged in" in res_text or "Session expired" in res_text:
@@ -183,7 +207,7 @@ def order_fse_bulk_fuel(
             f"Ordered {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA "
             f"(${quoted_price:,}, ~{days_out}d)"
         )
-        print(f"✅ {icao}: {msg}")
+        logger.info(f"✅ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "ordered",
@@ -294,12 +318,14 @@ def fetch_aircraft_flight_logs(
         try:
             df = pd.read_csv(TEST_FLIGHT_LOGS_PATH)
             if not df.empty:
-                filtered_df = (
-                    df[(df["Type"] == "flight") & (df["Registration"] == ac_reg)]
+                reg_col = (
+                    "Registration"
                     if "Registration" in df.columns
-                    else df[df["Type"] == "flight"]
+                    else "Aircraft" if "Aircraft" in df.columns else None
                 )
-                return filtered_df
+                if reg_col:
+                    return df[(df["Type"] == "flight") & (df[reg_col] == ac_reg)]
+                return df[df["Type"] == "flight"]
             return pd.DataFrame()
         except Exception as e:
             print(f"Error reading test flight log CSV: {e}")
@@ -310,14 +336,10 @@ def fetch_aircraft_flight_logs(
         f"&format=csv&query=flightlogs&search=monthyear"
         f"&aircraftreg={ac_reg}&month={month}&year={year}"
     )
-    try:
-        df = pd.read_csv(url)
-        if not df.empty and "Type" in df.columns:
-            return df[df["Type"] == "flight"]
-        return pd.DataFrame()
-    except Exception as e:
-        print(f"Error fetching logs for {ac_reg}: {e}")
-        return pd.DataFrame()
+    df = _fetch_csv_datafeed(url, f"Flight Logs ({ac_reg})")
+    if not df.empty and "Type" in df.columns:
+        return df[df["Type"] == "flight"]
+    return pd.DataFrame()
 
 
 def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
@@ -333,11 +355,7 @@ def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
         f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
         f"&format=csv&query=aircraft&search=key&readaccesskey={settings.fsegroup2}"
     )
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error fetching aircraft by key: {e}")
-        return pd.DataFrame()
+    return _fetch_csv_datafeed(url, "Aircraft By Key")
 
 
 def fetch_statistics_by_key(test: bool = False, target_acc: str = "") -> pd.DataFrame:
@@ -353,11 +371,7 @@ def fetch_statistics_by_key(test: bool = False, target_acc: str = "") -> pd.Data
         f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
         f"&format=csv&query=statistics&search=key&readaccesskey={target_acc}"
     )
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error fetching statistics by key: {e}")
-        return pd.DataFrame()
+    return _fetch_csv_datafeed(url, "Statistics By Key")
 
 
 # Web Session & Financial Transfer Functions
@@ -388,6 +402,7 @@ def login_fse_session(
     print("🔐 Authenticating FSE session...")
     try:
         response = session.post(BASE_URL, data=login_payload, timeout=10)
+        response.raise_for_status()
         res_text = response.text
 
         error_match = re.search(
@@ -401,7 +416,7 @@ def login_fse_session(
             print(f"❌ Transfer failed [FSE Error]: {clean_msg}")
             return False
 
-        if "Log out" not in response.text:
+        if "Log out" not in res_text:
             print("❌ Login failed: Invalid credentials or session rejected.")
             return False
         print("✅ Login successful! Session established.")
@@ -432,7 +447,11 @@ def send_fse_bank_transfer(
     test: bool = True,
 ) -> bool:
     """Executes a bank transfer POST request using an active web session."""
-    transfer_amount_val = 1.00 if test else amount
+    transfer_amount_val = 1.00 if test else round(float(amount), 2)
+    if transfer_amount_val <= 0:
+        print(f"❌ Transfer aborted: invalid amount (${transfer_amount_val:.2f}).")
+        return False
+
     transfer_amount_str = f"{transfer_amount_val:.2f}"
 
     transfer_payload = {
@@ -452,6 +471,7 @@ def send_fse_bank_transfer(
 
     try:
         response = session.post(BASE_URL, data=transfer_payload, timeout=10)
+        response.raise_for_status()
         res_text = response.text
 
         if "Not logged in" in res_text or "Session expired" in res_text:

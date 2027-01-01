@@ -4,11 +4,23 @@ from typing import Dict, Any
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# FBO Tanks
-# Tank Size | Capacity | Safe Fill | Order Trigger | Order Ammount
-#   10ft    | 3,170 g  | 2,950 usg | 1,770 usg     | 5,000kg
-#   20ft    | 10,038 g | 9,300 usg | 5,580 usg     | 10,000kg
-#   30ft    | 17,964 g | 16,740 usg| 9,300 usg     | 15,000kg
+# FBO Tanks (~2.6875 kg/US gal in FSE)
+# Tank Size | Capacity  | Safe Fill | Order Trigger | Order Amount (~gal)
+# 10ft      | 3,170 g   | 2,950 usg | 1,090 usg     | 5,000 kg (~1,860 g)
+# 20ft      | 10,038 g  | 9,300 usg | 3,720 usg     | 10,000 kg (~3,721 g)
+# 40ft      | 17,964 g  | 16,740 usg| 6,700 usg     | 15,000 kg (~5,581 g)
+
+_TANK_THRESHOLDS: Dict[str, int] = {
+    "10ft": 1090,  # ~37% safe fill | Top up 5,000 kg (~1,860 gal)
+    "20ft": 3720,  # ~40% safe fill | Top up 10,000 kg (~3,721 gal)
+    "40ft": 6700,  # ~40% safe fill | Top up 15,000 kg (~5,581 gal)
+}
+
+_TANK_ORDER_KG: Dict[str, int] = {
+    "10ft": 5000,
+    "20ft": 10000,
+    "40ft": 15000,
+}
 
 
 class Settings(BaseSettings):
@@ -19,21 +31,24 @@ class Settings(BaseSettings):
     # FBO Thresholds
     supplies_threshold: int = 5  # Days
     SUPPLIES_PRICE_PER_KG: float = 6.75  # Static FSE supplies price
-    DEFAULT_AVGAS_THRESHOLD: int = 1770  # Default small strip Avgas limit
-    DEFAULT_JET_THRESHOLD: int = 5580  # Default to 20ft tank limit (15k kg)
+    DEFAULT_AVGAS_THRESHOLD: int = _TANK_THRESHOLDS[
+        "10ft"
+    ]  # Default small strip Avgas limit
+    DEFAULT_JET_THRESHOLD: int = _TANK_THRESHOLDS[
+        "20ft"
+    ]  # Default to 20ft tank limit (10k kg)
 
-    TANK_THRESHOLDS: Dict[str, int] = {
-        "10ft": 1770,  # Top up 5,000 kg
-        "20ft": 5580,  # Top up 10,000 kg
-        "40ft": 9300,  # Top up 15,000 kg
-    }
+    TANK_THRESHOLDS: Dict[str, int] = Field(
+        default_factory=lambda: dict(_TANK_THRESHOLDS)
+    )
+    TANK_ORDER_KG: Dict[str, int] = Field(default_factory=lambda: dict(_TANK_ORDER_KG))
 
     # Bulk Fuel Order Quantities (kg, must be 5,000 kg increments up to 50,000)
     DEFAULT_AVGAS_ORDER_KG: int = Field(
-        default=5000, validation_alias="DEFAULT_AVGAS_ORDER_KG"
+        default=_TANK_ORDER_KG["10ft"], validation_alias="DEFAULT_AVGAS_ORDER_KG"
     )
     DEFAULT_JET_ORDER_KG: int = Field(
-        default=10000, validation_alias="DEFAULT_JET_ORDER_KG"
+        default=_TANK_ORDER_KG["20ft"], validation_alias="DEFAULT_JET_ORDER_KG"
     )
 
     # Environment Credentials & Webhooks
@@ -93,13 +108,20 @@ class Settings(BaseSettings):
                 return {}
             # Try JSON parsing first
             try:
-                return json.loads(value)
+                parsed = json.loads(value)
             except json.JSONDecodeError:
                 # Fall back to Python literal evaluation
                 try:
-                    return ast.literal_eval(value)
-                except (ValueError, SyntaxError):
-                    return {}
+                    parsed = ast.literal_eval(value)
+                except (ValueError, SyntaxError) as e:
+                    raise ValueError(
+                        f"Invalid dictionary string in environment variable: {value!r}"
+                    ) from e
+            if not isinstance(parsed, dict):
+                raise ValueError(
+                    f"Expected a dict in environment variable, got {type(parsed).__name__}"
+                )
+            return parsed
         return value if isinstance(value, dict) else {}
 
 

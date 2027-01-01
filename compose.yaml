@@ -1,9 +1,12 @@
 services:
   fse_bot:
-    build: https://github.com/N1K340/FSE-FBO-bot.git
-    pull_policy: build
+    build: .
     container_name: fse-fbo-bot
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./logs:/app/logs
 networks: {}

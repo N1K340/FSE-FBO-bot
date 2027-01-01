@@ -5,7 +5,17 @@ import math
 import pandas as pd
 from fse_pipeline.config import settings
 
+
 # FBO Analytics
+def resolve_order_kg(airport_code: str, fuel_type: str, global_default: int) -> int:
+    """Resolves bulk fuel order size (kg) from a tank size override, falling back to the global default."""
+    airport_config = settings.fbo_overrides.get(airport_code, {})
+    val = airport_config.get(fuel_type)
+
+    if isinstance(val, str) and val in settings.TANK_ORDER_KG:
+        return settings.TANK_ORDER_KG[val]
+
+    return global_default
 
 
 def get_supply_warnings(df: pd.DataFrame) -> pd.DataFrame:
@@ -76,7 +86,6 @@ def calculate_monthly_supplies_orders(
 
 def _resolve_threshold(airport_code: str, fuel_type: str, global_default: int) -> int:
     """Helper to resolve whether an override is a tank size name or a raw number."""
-    print(f"Looking up airport: '{airport_code}")
     airport_config = settings.fbo_overrides.get(airport_code, {})
     val = airport_config.get(fuel_type)
 
@@ -95,7 +104,7 @@ def _resolve_threshold(airport_code: str, fuel_type: str, global_default: int) -
 
 
 def get_jeta_warnings(df: pd.DataFrame) -> pd.DataFrame:
-    """Evaluates Jet-A using container tank limits or global defaults."""
+    """Evaluates Jet-A using container tank limits (US gal) or global defaults."""
 
     def get_threshold(row):
         return _resolve_threshold(row["Icao"], "jet", settings.DEFAULT_JET_THRESHOLD)
@@ -103,11 +112,11 @@ def get_jeta_warnings(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["CustomJetThreshold"] = df.apply(get_threshold, axis=1)
 
-    return df[(df["FuelJetA"] < df["CustomJetThreshold"]) & (df["PriceJetAGal"] > 0)]
+    return df[(df["FuelJetAGal"] < df["CustomJetThreshold"]) & (df["PriceJetAGal"] > 0)]
 
 
 def get_avgas_warnings(df: pd.DataFrame) -> pd.DataFrame:
-    """Evaluates Avgas using container tank limits or global defaults."""
+    """Evaluates Avgas using container tank limits (US gal) or global defaults."""
 
     def get_threshold(row):
         return _resolve_threshold(
@@ -118,7 +127,7 @@ def get_avgas_warnings(df: pd.DataFrame) -> pd.DataFrame:
     df["CustomAvgasThreshold"] = df.apply(get_threshold, axis=1)
 
     return df[
-        (df["Fuel100LL"] < df["CustomAvgasThreshold"]) & (df["Price100LLGal"] > 0)
+        (df["Fuel100LLGal"] < df["CustomAvgasThreshold"]) & (df["Price100LLGal"] > 0)
     ]
 
 

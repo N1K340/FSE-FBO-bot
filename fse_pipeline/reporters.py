@@ -28,7 +28,7 @@ def build_combined_fbo_embed(
         lines = []
         for _, row in supplies_df.iterrows():
             lines.append(
-                f"• **{row['Airport']}**: {row['SuppliedDays']} days remaining"
+                f"• **{row['Airport']} ({row['Icao']})**: {row['SuppliedDays']} days remaining"
             )
         embed.add_field(
             name="⚠️ Low Supplies Warning", value="\n".join(lines), inline=False
@@ -38,9 +38,12 @@ def build_combined_fbo_embed(
     if not jeta_df.empty:
         lines = []
         for _, row in jeta_df.iterrows():
-            lines.append(f"• **{row['Airport']}**: {row['FuelJetA']:,.0f} kg remaining")
+            lines.append(
+                f"• **{row['Airport']} ({row['Icao']})**: "
+                f"{row['FuelJetA']:,.0f} kg ({row['FuelJetAGal']:,.0f} gal) remaining"
+            )
         embed.add_field(
-            name="⛽ Jet-A Orders Needed", value="\n".join(lines), inline=False
+            name="⛽ Jet-A Below Threshold", value="\n".join(lines), inline=False
         )
 
     # 3. Avgas Field
@@ -48,11 +51,13 @@ def build_combined_fbo_embed(
         lines = []
         for _, row in avgas_df.iterrows():
             lines.append(
-                f"• **{row['Airport']}**: {row['Fuel100LL']:,.0f} kg remaining"
+                f"• **{row['Airport']} ({row['Icao']})**: "
+                f"{row['Fuel100LL']:,.0f} kg ({row['Fuel100LLGal']:,.0f} gal) remaining"
             )
         embed.add_field(
-            name="⛽ Avgas Orders Needed", value="\n".join(lines), inline=False
+            name="⛽ Avgas Below Threshold", value="\n".join(lines), inline=False
         )
+
     # 4. Automated Fuel Actions (only shown when AUTO_BUY_FUEL is enabled)
     if fuel_actions:
         icons = {"ordered": "✅", "skipped": "⏭️", "dry_run": "🧪", "failed": "❌"}
