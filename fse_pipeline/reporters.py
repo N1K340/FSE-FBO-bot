@@ -1,6 +1,37 @@
 # fse_pipeline/reporters.py
-from discord import Embed
+# fse_pipeline/reporters.py
+from dataclasses import dataclass, field
 import pandas as pd
+
+
+@dataclass
+class EmbedField:
+    name: str
+    value: str
+    inline: bool = False
+
+
+@dataclass
+class Embed:
+    title: str = ""
+    color: int = 0
+    description: str | None = None
+    fields: list[EmbedField] = field(default_factory=list)
+
+    def add_field(self, name: str, value: str, inline: bool = True) -> "Embed":
+        self.fields.append(EmbedField(name=name, value=value, inline=inline))
+        return self
+
+    def to_dict(self) -> dict:
+        payload: dict = {"title": self.title, "color": self.color}
+        if self.description is not None:
+            payload["description"] = self.description
+        if self.fields:
+            payload["fields"] = [
+                {"name": f.name, "value": f.value, "inline": f.inline}
+                for f in self.fields
+            ]
+        return payload
 
 
 def build_combined_fbo_embed(

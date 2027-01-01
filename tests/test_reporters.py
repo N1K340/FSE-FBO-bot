@@ -68,7 +68,7 @@ def test_build_monthly_supplies_embed_empty_orders():
         "total_required_funds": 50000.0,
     }
     embed = reporters.build_monthly_supplies_embed(plan, 0.0, "Not Required", "", [])
-    assert embed.color.value == 0x2ECC71
+    assert embed.color == 0x2ECC71
     assert "sufficient supplies" in embed.description.lower()
     assert len(embed.fields) == 0
 
@@ -101,7 +101,7 @@ def test_build_monthly_supplies_embed_marks_red_on_action_failure():
         test=True,
     )
     assert "[TEST MODE]" in embed.title
-    assert embed.color.value == 0xE74C3C
+    assert embed.color == 0xE74C3C
     assert len(embed.fields) == 3
     assert "YCCY" in embed.fields[0].value
     assert "$54,792.50" in embed.fields[1].value
@@ -114,14 +114,14 @@ def test_build_monthly_mx_embed_success_and_failure_colors():
     ok_embed = reporters.build_monthly_mx_embed(
         summary, "01", "2027", 59408.0, 10000.0, 80000.0, "Success", "Done", test=False
     )
-    assert ok_embed.color.value == 0x2ECC71
+    assert ok_embed.color == 0x2ECC71
     assert "$73,608.00" in ok_embed.fields[1].value  # 4200 + 59408 + 10000
 
     empty_fail = reporters.build_monthly_mx_embed(
         [], "01", "2027", 0.0, 0.0, 0.0, "Failed", "Auth failed", test=True
     )
     assert "[TEST MODE]" in empty_fail.title
-    assert empty_fail.color.value == 0xE74C3C
+    assert empty_fail.color == 0xE74C3C
     assert "No aircraft active" in empty_fail.description
 
 
@@ -130,6 +130,6 @@ def test_build_system_alert_embed_truncates_long_messages():
     embed = reporters.build_system_alert_embed("Boom", long_msg, test=True)
     assert "[TEST MODE]" in embed.title
     assert "Boom" in embed.title
-    assert embed.color.value == 0xE74C3C
+    assert embed.color == 0xE74C3C
     # Wrapped in triple backticks -> 3900 + 6 chars
     assert len(embed.description) == 3906

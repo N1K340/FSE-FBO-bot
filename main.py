@@ -563,7 +563,7 @@ def safe_run(job_func, *args, **kwargs):
 # Task scheduling - Times in UTC for Docker
 schedule.every().day.at("20:00").do(safe_run, daily_fbo_check)
 schedule.every().day.at("20:00").do(safe_run, run_mx_monthly)
-schedule.every().day.at("20:00").do(safe_run, run_fbo_supplies_monthly)
+schedule.every().day.at("00:00").do(safe_run, run_fbo_supplies_monthly)
 schedule.every().hour.do(
     safe_run, run_heartbeat
 )  # Optional: currently only runs once at startup

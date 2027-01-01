@@ -15,22 +15,30 @@ from fse_pipeline import notifications
     ],
 )
 def test_webhook_routing(monkeypatch, isolate_settings, fn_name, expected_url):
-    webhook_instance = MagicMock()
-    from_url_mock = MagicMock(return_value=webhook_instance)
-    monkeypatch.setattr(notifications.SyncWebhook, "from_url", from_url_mock)
+    response = MagicMock()
+    post_mock = MagicMock(return_value=response)
+    monkeypatch.setattr(notifications.requests, "post", post_mock)
 
-    embed = MagicMock()
+    embed = MagicMock(title="Test Report")
+    embed.to_dict.return_value = {"title": "Test Report", "color": 0x3498DB}
+
     getattr(notifications, fn_name)(embed)
 
-    from_url_mock.assert_called_once_with(expected_url)
-    webhook_instance.send.assert_called_once_with(embed=embed)
+    post_mock.assert_called_once_with(
+        expected_url,
+        json={"embeds": [{"title": "Test Report", "color": 0x3498DB}]},
+        timeout=10,
+    )
+    response.raise_for_status.assert_called_once()
 
 
-@pytest.mark.parametrize("fn_name", ["send_fbo_embed", "send_mx_embed", "send_alert_embed"])
+@pytest.mark.parametrize(
+    "fn_name", ["send_fbo_embed", "send_mx_embed", "send_alert_embed"]
+)
 def test_webhook_exceptions_are_swallowed(monkeypatch, fn_name):
     monkeypatch.setattr(
-        notifications.SyncWebhook,
-        "from_url",
+        notifications.requests,
+        "post",
         MagicMock(side_effect=RuntimeError("webhook down")),
     )
     # Must not raise
