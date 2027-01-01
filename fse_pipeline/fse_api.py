@@ -3,6 +3,7 @@ import re
 import sys
 import requests
 import time
+import io
 import pandas as pd
 import xml.etree.ElementTree as ET
 
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 from fse_pipeline.config import settings
 from fse_pipeline import reporters, notifications
+from fse_pipeline.logger import logger
 
 TEST_DATA_DIR = Path(__file__).parent.parent / "tests" / "test_data"
 TEST_FLIGHT_LOGS_PATH = TEST_DATA_DIR / "Flight Logs by Reg.csv"
@@ -20,7 +22,30 @@ BASE_URL = "https://server.fseconomy.net/userctl"
 BULK_FUEL_PAGE_URL = "https://server.fseconomy.net/buybulkfuel.jsp"
 BULK_FUEL_CONFIRM_URL = "https://server.fseconomy.net/buybulkfuelconfirm.jsp"
 
+
 # FBO Data Feeds
+def _fetch_csv_datafeed(url: str, label: str) -> pd.DataFrame:
+    """Fetches an FSE CSV datafeed with a timeout, error checking, and key-safe errors."""
+    try:
+        resp = requests.get(url, timeout=15)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise FSENetworkError(f"Failed to fetch {label}: {type(e).__name__}") from e
+
+    body = resp.text.strip()
+    if body.startswith("<?xml") or body.startswith("<Error>"):
+        try:
+            root = ET.fromstring(body)
+            if root.tag == "Error":
+                msg = root.text.strip() if root.text else "Unknown FSE error"
+                raise FSEAPIError(f"FSE API error for {label}: {msg}")
+        except ET.ParseError as e:
+            raise FSEAPIError(f"Malformed XML response for {label}") from e
+
+    if not body:
+        logger.warning(f"⚠️ FSE datafeed '{label}' returned an empty body.")
+        return pd.DataFrame()
+    return pd.read_csv(io.StringIO(body))
 
 
 def create_test_data_frame():
@@ -29,12 +54,11 @@ def create_test_data_frame():
 
 
 def create_data_frame():
-    url = f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}&format=csv&query=fbos&search=key&readaccesskey={settings.fsegroup1}"
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error getting datafeed: {e}")
-        sys.exit(1)
+    url = (
+        f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
+        f"&format=csv&query=fbos&search=key&readaccesskey={settings.fsegroup1}"
+    )
+    return _fetch_csv_datafeed(url, "FBOs By Key")
 
 
 # FBO Consumables Functions
@@ -48,10 +72,11 @@ def check_bulk_fuel_status(session: requests.Session, fbo_id: int | str) -> dict
         resp.raise_for_status()
         html = resp.text
     except Exception as e:
-        print(f"❌ Error checking bulk fuel status for FboId {fbo_id}: {e}")
+        logger.error(f"❌ Error checking bulk fuel status for FboId {fbo_id}: {e}")
         return {"status": "error", "can_order": False, "eta": None}
 
     if "Not logged in" in html or "Session expired" in html:
+        logger.error(f"❌ Bulk fuel status check for FboId {fbo_id}: session expired.")
         return {"status": "session_expired", "can_order": False, "eta": None}
 
     if "You can only make bulk fuel requests" in html:
@@ -65,11 +90,21 @@ def check_bulk_fuel_status(session: requests.Session, fbo_id: int | str) -> dict
                 "can_order": False,
                 "eta": eta_match.group(1),
             }
+        text_snippet = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()
+        idx = text_snippet.find("You can only make bulk fuel requests")
+        logger.info(
+            f"Bulk fuel cooldown text for FboId {fbo_id} (no ETA matched): "
+            f"{text_snippet[idx:idx + 180]}"
+        )
         return {"status": "declined_cooldown", "can_order": False, "eta": None}
 
     if "buybulkfuelconfirm.jsp" in html:
         return {"status": "available", "can_order": True, "eta": None}
 
+    snippet = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html)).strip()[:200]
+    logger.warning(
+        f"⚠️ Unexpected buybulkfuel.jsp HTML for FboId {fbo_id}: {snippet!r}"
+    )
     return {"status": "unknown", "can_order": False, "eta": None}
 
 
@@ -88,13 +123,16 @@ def order_fse_bulk_fuel(
     """
     for label, qty in (("100LL", amount_100ll), ("JetA", amount_jeta)):
         if qty < 0 or qty > 50000 or qty % 5000 != 0:
+            msg = f"Invalid {label} qty ({qty} kg)"
+            logger.error(f"❌ {icao}: {msg}")
             return {
                 "icao": icao,
                 "status": "failed",
-                "message": f"Invalid {label} qty ({qty} kg)",
+                "message": msg,
             }
 
     if amount_100ll == 0 and amount_jeta == 0:
+        logger.info(f"⏭️ {icao}: No fuel requested")
         return {"icao": icao, "status": "skipped", "message": "No fuel requested"}
 
     # 1. Read-only lockout check before touching the quote page
@@ -106,7 +144,7 @@ def order_fse_bulk_fuel(
             msg = "24h cooldown active"
         else:
             msg = f"Blocked ({gate['status']})"
-        print(f"⏭️ {icao}: {msg}")
+        logger.info(f"⏭️ {icao}: {msg}")
         return {"icao": icao, "status": "skipped", "message": msg}
 
     # 2. In dry_run / test mode, stop right after confirming the page is open
@@ -114,7 +152,7 @@ def order_fse_bulk_fuel(
         msg = (
             f"[DRY RUN] Would order {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA"
         )
-        print(f"🧪 {icao}: {msg}")
+        logger.info(f"🧪 {icao}: {msg}")
         return {"icao": icao, "status": "dry_run", "message": msg}
 
     # 3. Request server-generated quote & hidden confirmation inputs
@@ -131,7 +169,9 @@ def order_fse_bulk_fuel(
         resp1.raise_for_status()
         html = resp1.text
     except Exception as e:
-        return {"icao": icao, "status": "failed", "message": f"Quote error: {e}"}
+        msg = f"Quote error: {e}"
+        logger.error(f"❌ {icao}: {msg}")
+        return {"icao": icao, "status": "failed", "message": msg}
 
     hidden_inputs = dict(
         re.findall(
@@ -141,10 +181,12 @@ def order_fse_bulk_fuel(
         )
     )
     if hidden_inputs.get("event") != "confirmBulkFuel":
+        msg = "Could not parse confirmBulkFuel form"
+        logger.error(f"❌ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "failed",
-            "message": "Could not parse confirmBulkFuel form",
+            "message": msg,
         }
 
     quoted_price = int(hidden_inputs.get("price", 0))
@@ -156,16 +198,19 @@ def order_fse_bulk_fuel(
             f"Insufficient funds (need ${quoted_price:,}, "
             f"have ${available_cash:,.2f})"
         )
-        print(f"🛑 {icao}: {msg}")
+        logger.warning(f"🛑 {icao}: {msg}")
         return {"icao": icao, "status": "skipped", "message": msg}
 
     # 4. Submit final order to userctl
     try:
         resp2 = session.post(BASE_URL, data=hidden_inputs, timeout=10)
+        resp2.raise_for_status()
         res_text = resp2.text
 
         if "Not logged in" in res_text or "Session expired" in res_text:
-            return {"icao": icao, "status": "failed", "message": "Session expired"}
+            msg = "Session expired"
+            logger.error(f"❌ {icao}: Bulk fuel confirm failed - {msg}")
+            return {"icao": icao, "status": "failed", "message": msg}
 
         error_match = re.search(
             r'<div\s+class=["\']content error["\']>\s*"?([^<"\n]+)"?',
@@ -173,17 +218,19 @@ def order_fse_bulk_fuel(
             re.IGNORECASE,
         )
         if error_match:
+            msg = f"FSE Error: {error_match.group(1).strip()}"
+            logger.error(f"❌ {icao}: {msg}")
             return {
                 "icao": icao,
                 "status": "failed",
-                "message": f"FSE Error: {error_match.group(1).strip()}",
+                "message": msg,
             }
 
         msg = (
             f"Ordered {amount_100ll:,} kg 100LL / {amount_jeta:,} kg JetA "
             f"(${quoted_price:,}, ~{days_out}d)"
         )
-        print(f"✅ {icao}: {msg}")
+        logger.info(f"✅ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "ordered",
@@ -191,7 +238,9 @@ def order_fse_bulk_fuel(
             "cost": quoted_price,
         }
     except Exception as e:
-        return {"icao": icao, "status": "failed", "message": f"Confirm error: {e}"}
+        msg = f"Confirm error: {e}"
+        logger.error(f"❌ {icao}: {msg}")
+        return {"icao": icao, "status": "failed", "message": msg}
 
 
 def buy_fse_supplies(
@@ -203,6 +252,7 @@ def buy_fse_supplies(
 ) -> dict:
     """Places a one-shot supplies order via userctl (event=buyGoods)."""
     if amount_kg <= 0:
+        logger.info(f"⏭️ {icao}: No supplies needed")
         return {
             "icao": icao,
             "status": "skipped",
@@ -211,17 +261,19 @@ def buy_fse_supplies(
         }
 
     if not group_id:
+        msg = "Missing FBO_ACC_ID configuration"
+        logger.error(f"❌ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "failed",
-            "message": "Missing FBO_ACC_ID configuration",
+            "message": msg,
             "cost": 0.0,
         }
 
     estimated_cost = round(amount_kg * settings.SUPPLIES_PRICE_PER_KG, 2)
     if dry_run:
         msg = f"[DRY RUN] Would buy {amount_kg:,} kg supplies (~${estimated_cost:,.2f})"
-        print(f"🧪 {icao}: {msg}")
+        logger.info(f"🧪 {icao}: {msg}")
         return {
             "icao": icao,
             "status": "dry_run",
@@ -246,10 +298,12 @@ def buy_fse_supplies(
         res_text = resp.text
 
         if "Not logged in" in res_text or "Session expired" in res_text:
+            msg = "Session expired"
+            logger.error(f"❌ {icao}: Supplies order failed - {msg}")
             return {
                 "icao": icao,
                 "status": "failed",
-                "message": "Session expired",
+                "message": msg,
                 "cost": 0.0,
             }
 
@@ -259,15 +313,17 @@ def buy_fse_supplies(
             re.IGNORECASE,
         )
         if error_match:
+            msg = f"FSE Error: {error_match.group(1).strip()}"
+            logger.error(f"❌ {icao}: {msg}")
             return {
                 "icao": icao,
                 "status": "failed",
-                "message": f"FSE Error: {error_match.group(1).strip()}",
+                "message": msg,
                 "cost": 0.0,
             }
 
         msg = f"Purchased {amount_kg:,} kg supplies (~${estimated_cost:,.2f})"
-        print(f"✅ {icao}: {msg}")
+        logger.info(f"✅ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "ordered",
@@ -275,10 +331,12 @@ def buy_fse_supplies(
             "cost": estimated_cost,
         }
     except Exception as e:
+        msg = f"Order error: {e}"
+        logger.error(f"❌ {icao}: {msg}")
         return {
             "icao": icao,
             "status": "failed",
-            "message": f"Order error: {e}",
+            "message": msg,
             "cost": 0.0,
         }
 
@@ -294,15 +352,17 @@ def fetch_aircraft_flight_logs(
         try:
             df = pd.read_csv(TEST_FLIGHT_LOGS_PATH)
             if not df.empty:
-                filtered_df = (
-                    df[(df["Type"] == "flight") & (df["Registration"] == ac_reg)]
+                reg_col = (
+                    "Registration"
                     if "Registration" in df.columns
-                    else df[df["Type"] == "flight"]
+                    else "Aircraft" if "Aircraft" in df.columns else None
                 )
-                return filtered_df
+                if reg_col:
+                    return df[(df["Type"] == "flight") & (df[reg_col] == ac_reg)]
+                return df[df["Type"] == "flight"]
             return pd.DataFrame()
         except Exception as e:
-            print(f"Error reading test flight log CSV: {e}")
+            logger.error(f"❌ Error reading test flight log CSV: {e}")
             return pd.DataFrame()
 
     url = (
@@ -310,14 +370,10 @@ def fetch_aircraft_flight_logs(
         f"&format=csv&query=flightlogs&search=monthyear"
         f"&aircraftreg={ac_reg}&month={month}&year={year}"
     )
-    try:
-        df = pd.read_csv(url)
-        if not df.empty and "Type" in df.columns:
-            return df[df["Type"] == "flight"]
-        return pd.DataFrame()
-    except Exception as e:
-        print(f"Error fetching logs for {ac_reg}: {e}")
-        return pd.DataFrame()
+    df = _fetch_csv_datafeed(url, f"Flight Logs ({ac_reg})")
+    if not df.empty and "Type" in df.columns:
+        return df[df["Type"] == "flight"]
+    return pd.DataFrame()
 
 
 def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
@@ -326,18 +382,14 @@ def fetch_aircraft_by_key(test: bool = False) -> pd.DataFrame:
         try:
             return pd.read_csv(TEST_AIRCRAFT_PATH)
         except Exception as e:
-            print(f"Error loading test aircraft CSV: {e}")
+            logger.error(f"❌ Error loading test aircraft CSV: {e}")
             return pd.DataFrame()
 
     url = (
         f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
         f"&format=csv&query=aircraft&search=key&readaccesskey={settings.fsegroup2}"
     )
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error fetching aircraft by key: {e}")
-        return pd.DataFrame()
+    return _fetch_csv_datafeed(url, "Aircraft By Key")
 
 
 def fetch_statistics_by_key(test: bool = False, target_acc: str = "") -> pd.DataFrame:
@@ -346,18 +398,14 @@ def fetch_statistics_by_key(test: bool = False, target_acc: str = "") -> pd.Data
         try:
             return pd.read_csv(TEST_STATS_PATH)
         except Exception as e:
-            print(f"Error loading test statistics CSV: {e}")
+            logger.error(f"❌ Error loading test statistics CSV: {e}")
             return pd.DataFrame()
 
     url = (
         f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
         f"&format=csv&query=statistics&search=key&readaccesskey={target_acc}"
     )
-    try:
-        return pd.read_csv(url)
-    except Exception as e:
-        print(f"Error fetching statistics by key: {e}")
-        return pd.DataFrame()
+    return _fetch_csv_datafeed(url, "Statistics By Key")
 
 
 # Web Session & Financial Transfer Functions
@@ -385,9 +433,10 @@ def login_fse_session(
         "event": "Agree & Log in",
     }
 
-    print("🔐 Authenticating FSE session...")
+    logger.info("🔐 Authenticating FSE session...")
     try:
         response = session.post(BASE_URL, data=login_payload, timeout=10)
+        response.raise_for_status()
         res_text = response.text
 
         error_match = re.search(
@@ -398,26 +447,26 @@ def login_fse_session(
 
         if error_match:
             clean_msg = error_match.group(1).strip()
-            print(f"❌ Transfer failed [FSE Error]: {clean_msg}")
+            logger.error(f"❌ Login failed [FSE Error]: {clean_msg}")
             return False
 
-        if "Log out" not in response.text:
-            print("❌ Login failed: Invalid credentials or session rejected.")
+        if "Log out" not in res_text:
+            logger.error("❌ Login failed: Invalid credentials or session rejected.")
             return False
-        print("✅ Login successful! Session established.")
+        logger.info("✅ Login successful! Session established.")
         return True
     except Exception as e:
-        print(f"❌ Session login request failed: {e}")
+        logger.error(f"❌ Session login request failed: {e}")
         return False
 
 
 def logout_fse_session(session: requests.Session) -> None:
     """Safely logs out and terminates the FSE web session."""
-    print("🔒 Logging out of FSE...")
+    logger.info("🔒 Logging out of FSE...")
     try:
         session.get(f"{BASE_URL}?event=Log+out", timeout=5)
     except Exception as e:
-        print(f"⚠️ Warning during logout: {e}")
+        logger.warning(f"⚠️ Warning during logout: {e}")
     finally:
         session.close()
 
@@ -432,7 +481,13 @@ def send_fse_bank_transfer(
     test: bool = True,
 ) -> bool:
     """Executes a bank transfer POST request using an active web session."""
-    transfer_amount_val = 1.00 if test else amount
+    transfer_amount_val = 1.00 if test else round(float(amount), 2)
+    if transfer_amount_val <= 0:
+        logger.error(
+            f"❌ Transfer aborted: invalid amount (${transfer_amount_val:.2f})."
+        )
+        return False
+
     transfer_amount_str = f"{transfer_amount_val:.2f}"
 
     transfer_payload = {
@@ -448,14 +503,17 @@ def send_fse_bank_transfer(
     mode_label = (
         f"[TEST MODE ${transfer_amount_str}]" if test else f"[${transfer_amount_str}]"
     )
-    print(f"💸 Executing transfer {mode_label} to '{target_name}' (ID: {target_id})...")
+    logger.info(
+        f"💸 Executing transfer {mode_label} to '{target_name}' (ID: {target_id})..."
+    )
 
     try:
         response = session.post(BASE_URL, data=transfer_payload, timeout=10)
+        response.raise_for_status()
         res_text = response.text
 
         if "Not logged in" in res_text or "Session expired" in res_text:
-            print("❌ Transfer failed: Session expired or invalid.")
+            logger.error("❌ Transfer failed: Session expired or invalid.")
             return False
 
         error_match = re.search(
@@ -466,13 +524,13 @@ def send_fse_bank_transfer(
 
         if error_match:
             clean_msg = error_match.group(1).strip()
-            print(f"❌ Transfer failed [FSE Error]: {clean_msg}")
+            logger.error(f"❌ Transfer failed [FSE Error]: {clean_msg}")
             return False
 
-        print(f"✅ Transfer of ${transfer_amount_str} executed successfully!")
+        logger.info(f"✅ Transfer of ${transfer_amount_str} executed successfully!")
         return True
     except Exception as e:
-        print(f"❌ Error sending bank transfer request: {e}")
+        logger.error(f"❌ Error sending bank transfer request: {e}")
         return False
 
 
@@ -525,7 +583,7 @@ def _check_single_key_pair(user_key: str, group_key: str, label: str) -> None:
 def validate_all_credentials(
     user_key: str, group_key_1: str, group_key_2: str, username: str, password: str
 ) -> bool:
-    print("Validating FSE API keys against FSEconomy...")
+    logger.info("Validating FSE API keys against FSEconomy...")
 
     if not user_key:
         raise FSEAPIError(
@@ -535,8 +593,8 @@ def validate_all_credentials(
     _check_single_key_pair(user_key, group_key_1, "Group 1 Key")
     _check_single_key_pair(user_key, group_key_2, "Group 2 Key")
 
-    print("All API keys validated successfully!")
-    print("Attempting to create logged in session...")
+    logger.info("All API keys validated successfully!")
+    logger.info("Attempting to create logged in session...")
 
     session = requests.Session()
     try:
@@ -561,7 +619,7 @@ def test_all_credentials(max_attempts: int = 10, retry_delay: int = 60) -> None:
                 settings.fsepassword,
             )
             if attempt > 1:
-                print(
+                logger.info(
                     f"✅ Startup validation succeeded on attempt {attempt}/{max_attempts}."
                 )
             return
@@ -569,7 +627,7 @@ def test_all_credentials(max_attempts: int = 10, retry_delay: int = 60) -> None:
         except FSEAPIError as err:
             # Permanent config/credential error: alert immediately, don't retry
             msg = f"CRITICAL STARTUP FAILURE (Config/Auth):\n{err}"
-            print(msg)
+            logger.critical(msg)
             embed = reporters.build_system_alert_embed(
                 "FSE-Bot Startup Credential Error", str(err)
             )
@@ -577,16 +635,20 @@ def test_all_credentials(max_attempts: int = 10, retry_delay: int = 60) -> None:
             return
 
         except FSENetworkError as err:
-            print(
+            logger.warning(
                 f"⚠️ Startup network check failed (attempt {attempt}/{max_attempts}): {err}"
             )
             if attempt < max_attempts:
-                print(f"Waiting {retry_delay}s before retrying...")
+                logger.info(f"Waiting {retry_delay}s before retrying...")
                 time.sleep(retry_delay)
             else:
-                msg = f"Startup validation failed after {max_attempts} attempts due to network/DNS errors. Continuing to scheduler..."
-                print(f"❌ {msg}")
+                msg = (
+                    f"Startup validation failed after {max_attempts} attempts due to "
+                    f"network/DNS errors. Continuing to scheduler..."
+                )
+                logger.error(f"❌ {msg}")
                 embed = reporters.build_system_alert_embed(
                     "FSE-Bot Startup Network Failure", f"{msg}\nLast error: {err}"
                 )
                 notifications.send_alert_embed(embed)
+                return
