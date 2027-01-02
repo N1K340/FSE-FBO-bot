@@ -6,7 +6,14 @@ import time
 import requests
 
 from fse_pipeline.config import settings
-from fse_pipeline import fse_api, analytics, reporters, notifications, __version__
+from fse_pipeline import (
+    fse_api,
+    analytics,
+    reporters,
+    notifications,
+    jobs_collector,
+    __version__,
+)
 from fse_pipeline.logger import logger, setup_logging
 
 # FBO Daily Check
@@ -560,7 +567,19 @@ def safe_run(job_func, *args, **kwargs):
         )
 
 
+def daily_jobs_snapshot(test: bool = False):
+    """Pulls daily Australia jobs snapshot, deduplicates by Id, and prunes >30d rows."""
+    logger.info(f"Running Daily Jobs Snapshot Collector (test={test})...")
+    result = jobs_collector.collect_daily_jobs(test=test)
+    logger.info(
+        f"Daily jobs snapshot completed: fetched={result['fetched']}, "
+        f"added={result['added']}, pruned={result['pruned']}, "
+        f"active={result['total_active']}"
+    )
+
+
 # Task scheduling - Times in UTC for Docker
+schedule.every().day.at("00:00").do(safe_run, daily_jobs_snapshot)
 schedule.every().day.at("20:00").do(safe_run, daily_fbo_check)
 schedule.every().day.at("20:00").do(safe_run, run_mx_monthly)
 schedule.every().day.at("00:00").do(safe_run, run_fbo_supplies_monthly)

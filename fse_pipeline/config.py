@@ -1,14 +1,15 @@
-import json
 import ast
-from typing import Dict, Any
+import json
+from typing import Any, Dict
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # FBO Tanks (~2.6875 kg/US gal in FSE)
-# Tank Size | Capacity  | Safe Fill | Order Trigger | Order Amount (~gal)
-# 10ft      | 3,170 g   | 2,950 usg | 1,090 usg     | 5,000 kg (~1,860 g)
-# 20ft      | 10,038 g  | 9,300 usg | 3,720 usg     | 10,000 kg (~3,721 g)
-# 40ft      | 17,964 g  | 16,740 usg| 6,700 usg     | 15,000 kg (~5,581 g)
+# Tank Size | Capacity | Safe Fill | Order Trigger | Order Amount (~gal)
+# 10ft | 3,170 g | 2,950 usg | 1,090 usg | 5,000 kg (~1,860 g)
+# 20ft | 10,038 g | 9,300 usg | 3,720 usg | 10,000 kg (~3,721 g)
+# 40ft | 17,964 g | 16,740 usg | 6,700 usg | 15,000 kg (~5,581 g)
 
 _TANK_THRESHOLDS: Dict[str, int] = {
     "10ft": 1090,  # ~37% safe fill | Top up 5,000 kg (~1,860 gal)
@@ -27,6 +28,21 @@ class Settings(BaseSettings):
     TEST_MODE: bool = Field(default=False, validation_alias="TEST_MODE")
     AUTO_BUY_FUEL: bool = Field(default=False, validation_alias="AUTO_BUY_FUEL")
     AUTO_BUY_SUPPLIES: bool = Field(default=False, validation_alias="AUTO_BUY_SUPPLIES")
+
+    # Data & Daily Jobs Snapshot Collector
+    DATA_DIR: str = Field(default="data", validation_alias="DATA_DIR")
+    AIRPORTS_CSV_PATH: str = Field(
+        default="data/airports.csv", validation_alias="AIRPORTS_CSV_PATH"
+    )
+    JOBS_HISTORY_PATH: str = Field(
+        default="data/jobs_history.csv", validation_alias="JOBS_HISTORY_PATH"
+    )
+    JOBS_RETENTION_DAYS: int = Field(
+        default=30, validation_alias="JOBS_RETENTION_DAYS"
+    )
+    JOBS_COUNTRY_FILTER: str = Field(
+        default="Australia", validation_alias="JOBS_COUNTRY_FILTER"
+    )
 
     # FBO Thresholds
     supplies_threshold: int = 5  # Days
@@ -106,11 +122,9 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             if not value.strip():
                 return {}
-            # Try JSON parsing first
             try:
                 parsed = json.loads(value)
             except json.JSONDecodeError:
-                # Fall back to Python literal evaluation
                 try:
                     parsed = ast.literal_eval(value)
                 except (ValueError, SyntaxError) as e:

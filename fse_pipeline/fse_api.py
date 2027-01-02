@@ -23,6 +23,27 @@ BULK_FUEL_PAGE_URL = "https://server.fseconomy.net/buybulkfuel.jsp"
 BULK_FUEL_CONFIRM_URL = "https://server.fseconomy.net/buybulkfuelconfirm.jsp"
 
 
+def fetch_jobs_from_icaos(
+    icaos: list[str],
+    test: bool = False,
+) -> pd.DataFrame:
+    """Fetches jobsfrom CSV datafeed for a list of ICAOs in a single request."""
+    if test:
+        logger.info(f"[TEST MODE] Skipping live jobsfrom fetch for {len(icaos)} ICAOs.")
+        return pd.DataFrame()
+
+    clean_icaos = [c.strip().upper() for c in icaos if c and c.strip()]
+    if not clean_icaos:
+        return pd.DataFrame()
+
+    icao_param = "-".join(clean_icaos)
+    url = (
+        f"https://server.fseconomy.net/data?userkey={settings.fse_user_key}"
+        f"&format=csv&query=icao&search=jobsfrom&icaos={icao_param}"
+    )
+    return _fetch_csv_datafeed(url, f"Jobs From ({len(clean_icaos)} ICAOs)")
+
+
 # FBO Data Feeds
 def _fetch_csv_datafeed(url: str, label: str) -> pd.DataFrame:
     """Fetches an FSE CSV datafeed with a timeout, error checking, and key-safe errors."""

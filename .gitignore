@@ -119,6 +119,7 @@ venv/
 ENV/
 env.bak/
 venv.bak/
+/data/jobs_history.csv
 
 # Spyder project settings
 .spyderproject
